@@ -1,0 +1,54 @@
+# Origin 绘图工作台
+
+在 Windows x64 电脑上运行安装包，完成后可从开始菜单直接打开独立工作台窗口。便携版也可以双击打开。界面使用 Microsoft Edge WebView2 Runtime，绘图和工程编辑需要本机的 Origin。应用界面和实验数据处理都在本机运行。
+
+## 使用
+
+1. 将数据文件拖进窗口，或按 **Ctrl+O** 选择文件。导入后可检查数据列、排序、筛选和分页。**导出**将选中的原始数据写入一个 CSV，并附来源文件和工作表列。未勾选时导出当前筛选结果。
+2. 选择内置模板，或通过 **浏览 Origin 工程** 选择本机 Origin 支持的 OPJ 或 OPJU。自选图页需要包含单层二维折线、散点或点线图。
+3. 点击 **绘图**。内置 CV 按样品和扫描速率各取最后完整的一圈。两个 GCD 模式分别取末圈充放电和仅放电。数据详情中的表格显示原始数据，交互曲线显示按当前模板准备的数据。
+4. 在结果页预览 Origin 导出的 PNG，点击 **打开 Origin 编辑** 进入可编辑工程。界面导入的绘图结果保存在程序数据目录，可点击 **输出目录** 查看。Windows 拒绝打开资源管理器时，工作台会显示文件及可复制的目录路径。若从资源管理器把文件拖到 EXE 图标上，默认在首个输入文件旁保存。清空列表只移除本次导入记录和预览。
+
+**Ctrl+K** 打开全局搜索，可搜索操作、模板及已导入数据。顶部按钮切换浅色与深色主题，侧栏底部按钮收起侧栏。
+
+## 模板存放位置
+
+发布版将 `studio_engine\release_templates` 下的合成数据模板打包进 EXE。两个 GCD 选项共用 `GCD2.opj`。开发者本机的 `studio_engine\templates` 是独立的原始模板目录，本地源码运行优先使用它。
+
+| 内置选项 | 模板与图页 |
+| --- | --- |
+| CV 末圈曲线 | `CV1.opj` · Graph2 |
+| 两种 GCD | `GCD2.opj` · Graph1 |
+| 比电容对比 | `不同电流密度GCD比容量对比.opj` · Graph2 |
+| 倍率性能 | `倍率性能模板.opj` · Graph1 |
+| EIS 阻抗与局部放大 | `800度EIS.opj` · Graph3 |
+| XRD 归一化堆叠 | `XRD堆叠模板.opj` · Graph1 |
+
+内置绑定由 `studio_engine\config.json` 决定。参考 EIS 五色保存在 `studio_engine\curve_styles.py`。已保存的个人模板可通过「浏览 Origin 工程」打开。
+
+## 软件更新
+
+打开「设置」查看版本，选择正式版或测试版并检查更新。更新下载完成后，请先保存 Origin 中的编辑和当前工作，确认安装后工作台会关闭并重新打开。支持自动更新的安装版需要在发布时配置仓库和公钥。发布及回退见 [版本发布操作说明](docs/release.md)。
+
+程序数据默认放在 `%LOCALAPPDATA%\OriginPlotStudio`。安装目录独立。既有的绘图结果和输入文件留在原路径。
+
+## 源码与构建
+
+- `desktop.py` 提供仅监听本机的 Python 接口。独立窗体由 `native\WindowHost.cs` 承载，加载本机 React 界面。
+- `ui\src` 是 React、TypeScript、Tailwind 和 shadcn/ui 前端。ECharts 用于交互曲线。
+- `studio_api.py` 管理导入数据、模板、映射、导出和输出状态。Origin 绘图在后台线程运行。
+- `studio_engine` 包含数据读取、CV/GCD 截取、Origin 自动化、图像导出和工程校验。
+
+在项目目录使用 Python 3.12 x64 和 Node 24、pnpm。以下命令用于源码运行与打包。
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+pnpm --dir ui install --frozen-lockfile
+pnpm --dir ui build
+.\native\build.ps1
+.\.venv\Scripts\python.exe -m unittest discover -s tests -q
+.\.venv\Scripts\python.exe desktop.py
+```
+
+WebView2 Runtime 由 Windows 环境提供。原生窗体构建脚本使用微软官方 SDK，编译后打包进同一个 EXE。[WebView2 Runtime 说明](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)

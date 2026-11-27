@@ -1,0 +1,119 @@
+name: Windows build and release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+          cache: pip
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm install --global pnpm@11.25.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pnpm --dir ui install --frozen-lockfile
+      - name: Validate version and run tests
+        run: |
+          python -m unittest discover -s tests -q
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $version = (Get-Content version.json -Raw -Encoding UTF8 | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") {
+            throw 'Git tag does not match version.json.'
+          }
+      - name: Build native host and frontend
+        run: |
+          pnpm --dir ui build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\native\build.ps1
+          .\packaging\build_update_helper.ps1
+      - name: Build Windows x64 installer
+        run: |
+          python -m PyInstaller --noconfirm OriginPlotStudio.spec
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\packaging\build_installer.ps1 -Python python
+      - uses: actions/upload-artifact@v6
+        with:
+          name: windows-x64-installer
+          path: release-dist/OriginPlotStudio-*-x64.exe
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - uses: actions/download-artifact@v7
+        with:
+          name: windows-x64-installer
+          path: release-dist
+      - name: Prepare release notes and install signing dependency
+        run: |
+          $version = (Get-Content version.json -Raw -Encoding UTF8 | ConvertFrom-Json).version
+          $header = [Regex]::Escape($version)
+          $changes = Get-Content CHANGELOG.md -Raw -Encoding UTF8
+          $section = [Regex]::Match($changes, "(?ms)^## \[$header\][^\r\n]*\r?\n(.*?)(?=^## |\z)")
+          if (-not $section.Success -or -not $section.Groups[1].Value.Trim()) {
+            throw 'CHANGELOG.md has no notes for the tagged version.'
+          }
+          Set-Content -LiteralPath release-dist/release-notes.md -Value $section.Groups[1].Value.Trim() -Encoding utf8NoBOM
+          $dependency = Get-Content requirements.txt | Where-Object { $_ -match '^cryptography==' }
+          python -m pip install $dependency
+      - name: Sign metadata and write SHA-256
+        env:
+          ORIGIN_UPDATE_SIGNING_KEY: ${{ secrets.ORIGIN_UPDATE_SIGNING_KEY }}
+        run: |
+          python packaging/sign_release.py sign --tag $env:GITHUB_REF_NAME --notes-file release-dist/release-notes.md
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $installer = Get-ChildItem -LiteralPath release-dist -Filter '*-x64.exe' -File
+          if (@($installer).Count -ne 1) { throw 'Unexpected installer count.' }
+          $digest = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content release-dist/SHA256SUMS.txt "$digest  $($installer.Name)" -Encoding ascii
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Get-Content version.json -Raw -Encoding UTF8 | ConvertFrom-Json).version
+          $installer = "release-dist/OriginPlotStudio-$version-x64.exe"
+          $publish = @('release', 'create', $env:GITHUB_REF_NAME, '--repo', $env:GITHUB_REPOSITORY,
+                       '--verify-tag', '--title', "Origin Plot Studio $version",
+                       '--notes-file', 'release-dist/release-notes.md')
+          if ($version.Contains('-')) { $publish += '--prerelease' }
+          $publish += @($installer, 'release-dist/origin-plot-studio-update.json',
+                        'release-dist/origin-plot-studio-update.sig', 'release-dist/SHA256SUMS.txt')
+          gh @publish

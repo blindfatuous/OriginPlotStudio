@@ -1,0 +1,389 @@
+"""Background update checks, downloads and verified installer handoff."""
+from hashlib import sha256
+from pathlib import Path
+from threading import Event, RLock, Thread
+from time import monotonic
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+import json
+import logging
+import os
+import tempfile
+
+from .update_manifest import (
+    MANIFEST_NAME, SIGNATURE_NAME, find_asset, parse_version, public_key_from_base64,
+    release_asset_url, valid_repository, verified_release,
+)
+
+
+log = logging.getLogger(__name__)
+_TRUSTED_HOSTS = {
+    'api.github.com', 'github.com', 'release-assets.githubusercontent.com',
+    'objects.githubusercontent.com', 'github-releases.githubusercontent.com',
+}
+_ACTIVE = {'checking', 'downloading', 'installing'}
+_CHUNK = 128 * 1024
+
+
+def _trusted_url(url):
+    parts = urlsplit(url)
+    return (parts.scheme == 'https' and parts.netloc.casefold() in _TRUSTED_HOSTS
+            and parts.hostname in _TRUSTED_HOSTS)
+
+
+class _DownloadRedirects(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _trusted_url(newurl):
+            raise URLError('GitHub 返回了不受信任的下载地址。')
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open(url):
+    if not _trusted_url(url):
+        raise URLError('更新地址不受信任。')
+    headers = {'User-Agent': 'OriginPlotStudio-Updater'}
+    if urlsplit(url).hostname == 'api.github.com':
+        headers['Accept'] = 'application/vnd.github+json'
+    return build_opener(_DownloadRedirects()).open(Request(url, headers=headers), timeout=12)
+
+
+class _Cancelled(Exception):
+    pass
+
+
+def _message(exc):
+    if isinstance(exc, HTTPError):
+        return (f'GitHub 返回 HTTP {exc.code}。'
+                '请确认发布仓库为公开且版本文件已发布，或稍后重试。')
+    if isinstance(exc, (URLError, TimeoutError)):
+        return '无法连接 GitHub 更新服务。请检查网络连接并重试。'
+    return str(exc) or type(exc).__name__
+
+
+def _settings(path):
+    try:
+        config = json.loads(path.read_text(encoding='utf-8'))
+    except (ValueError, OSError):
+        config = None
+    if not isinstance(config, dict):
+        config = {}
+    return config.get('auto_check', True) is not False, 'beta' if config.get('channel') == 'beta' else 'stable'
+
+
+class UpdateManager:
+    def __init__(self, data_root, current_version, repository='', public_key='', install_callback=None,
+                 *, opener=_open):
+        self._lock = RLock()
+        self._cancel = Event()
+        self._current = current_version
+        self._current_key = parse_version(current_version)
+        self._repo = repository.strip()
+        self._public_key = None
+        self._install = install_callback
+        self._opener = opener
+        self._cache = Path(data_root) / 'updates'
+        self._settings = Path(data_root) / 'update-settings.json'
+        self._auto_check, self._channel = _settings(self._settings)
+        self._phase = 'unconfigured'
+        self._error = ''
+        self._message = '本版本未配置更新仓库及签名公钥。'
+        self._release = None
+        self._staged = None
+        self._bytes = 0
+        self._speed = 0
+        if self._repo and public_key:
+            try:
+                if not valid_repository(self._repo):
+                    raise ValueError('更新仓库必须使用 owner/repository 格式。')
+                self._public_key = public_key_from_base64(public_key.strip())
+                self._phase, self._message = 'idle', ''
+            except ValueError as exc:
+                self._error = str(exc)
+
+    def enabled(self):
+        return self._public_key is not None
+
+    def get_state(self):
+        with self._lock:
+            active = self._phase in _ACTIVE
+            checking_or_downloading = self._phase in {'checking', 'downloading'}
+            release = self._release
+            size = release.size if release else 0
+            newer = release is not None and parse_version(release.version) > self._current_key
+            return {
+                'ok': True, 'current_version': self._current, 'repository': self._repo,
+                'version': release.version if release else '', 'enabled': self.enabled(),
+                'auto_check': self._auto_check, 'channel': self._channel,
+                'phase': self._phase, 'error': self._error, 'message': self._message,
+                'notes': release.notes if release else '',
+                'released_at': release.released_at if release else '',
+                'downloaded_bytes': self._bytes, 'total_bytes': size, 'speed_bps': self._speed,
+                'progress': round(100 * self._bytes / size, 1) if size else 0,
+                'can_check': self.enabled() and not active,
+                'can_download': not active and newer and self._staged is None,
+                'can_cancel': checking_or_downloading and not self._cancel.is_set(),
+                'can_install': not active and newer and self._staged is not None and self._install is not None,
+                'install_reason': '此副本支持检查和下载更新。请先使用 Windows 安装程序安装工作台，之后即可在应用内安装。'
+                                  if self._install is None else '',
+            }
+
+    def _persist(self, auto_check, channel):
+        self._settings.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=self._settings.parent,
+                                         prefix='.update-settings-', delete=False) as stream:
+            pending = Path(stream.name)
+            try:
+                json.dump({'auto_check': auto_check, 'channel': channel}, stream)
+                stream.close()
+                os.replace(pending, self._settings)
+            finally:
+                stream.close()
+                pending.unlink(missing_ok=True)
+        self._auto_check, self._channel = auto_check, channel
+
+    def set_auto_check(self, enabled):
+        with self._lock:
+            if not isinstance(enabled, bool):
+                raise ValueError('自动检查设置必须为开启或关闭。')
+            self._persist(enabled, self._channel)
+            return self.get_state()
+
+    def set_channel(self, channel):
+        with self._lock:
+            if channel not in {'stable', 'beta'}:
+                raise ValueError('请选择稳定版或测试版更新渠道。')
+            if self._phase not in _ACTIVE and channel != self._channel:
+                self._persist(self._auto_check, channel)
+                self._reset_release()
+                self._set_phase('idle' if self.enabled() else 'unconfigured')
+                if not self.enabled():
+                    self._message = '本版本未配置更新仓库及签名公钥。'
+            return self.get_state()
+
+    def _set_phase(self, phase, message='', error=''):
+        self._phase, self._message, self._error = phase, message, error
+
+    def _reset_release(self):
+        self._release = self._staged = None
+        self._bytes = self._speed = 0
+
+    def _start(self, phase, target):
+        self._cancel.clear()
+        self._set_phase(phase)
+        try:
+            Thread(target=target, daemon=True, name=f'origin-update-{phase}').start()
+        except RuntimeError as exc:
+            self._set_phase('error', error=_message(exc))
+        return self.get_state()
+
+    def check(self, automatic=False):
+        with self._lock:
+            if not self.enabled() or (automatic and not self._auto_check) or self._phase in _ACTIVE:
+                return self.get_state()
+            self._reset_release()
+            return self._start('checking', self._check)
+
+    def download(self):
+        with self._lock:
+            if not self.get_state()['can_download']:
+                return self.get_state()
+            self._bytes = self._speed = 0
+            return self._start('downloading', self._download)
+
+    def cancel(self):
+        with self._lock:
+            if self.get_state()['can_cancel']:
+                self._cancel.set()
+                self._message = '正在取消操作…'
+            return self.get_state()
+
+    def install(self):
+        with self._lock:
+            if not self.get_state()['can_install']:
+                return self.get_state()
+            return self._start('installing', self._launch_installer)
+
+    def report_install(self, outcome, message=''):
+        if outcome not in {'installed', 'install_error'}:
+            raise ValueError('无法识别安装状态。')
+        with self._lock:
+            if self._phase not in _ACTIVE or self._phase == 'installing':
+                self._set_phase(outcome, message if outcome == 'installed' else '',
+                                message if outcome == 'install_error' else '')
+            return self.get_state()
+
+    def _checkpoint(self):
+        if self._cancel.is_set():
+            raise _Cancelled()
+
+    def _read(self, url, limit):
+        self._checkpoint()
+        payload = bytearray()
+        with self._opener(url) as response:
+            while True:
+                self._checkpoint()
+                block = response.read(min(_CHUNK, limit - len(payload) + 1))
+                if not block:
+                    return bytes(payload)
+                payload.extend(block)
+                if len(payload) > limit:
+                    raise ValueError('GitHub 更新元数据超过大小限制。')
+
+    def _candidate(self):
+        # Limit requests to four pages of public releases to bound checks on
+        # repositories with very long histories.
+        candidate = None
+        best = None
+        for page in range(1, 5):
+            url = f'https://api.github.com/repos/{self._repo}/releases?per_page=30&page={page}'
+            batch = json.loads(self._read(url, 4 * 1024**2))
+            if not isinstance(batch, list):
+                raise ValueError('无法读取 GitHub 发布列表。')
+            for record in batch:
+                if not isinstance(record, dict) or record.get('draft') is not False:
+                    continue
+                tag = record.get('tag_name', '')
+                version = tag[1:] if isinstance(tag, str) and tag.startswith('v') else tag
+                try:
+                    key = parse_version(version)
+                except ValueError:
+                    continue
+                prerelease = not key[3]
+                if record.get('prerelease') is not prerelease or (self._channel == 'stable' and prerelease):
+                    continue
+                if best is None or key > best:
+                    candidate = record, version
+                    best = key
+            if len(batch) < 30:
+                break
+        return candidate
+
+    def _cached_file(self, release):
+        # Content-addressed filenames ensure a republished version never reuses
+        # different bytes in a verified download.
+        return self._cache / f'{release.sha256[:16]}-{release.name}'
+
+    def _matches_file(self, path, release):
+        if not path.is_file() or path.stat().st_size != release.size:
+            return False
+        digest = sha256()
+        with path.open('rb') as stream:
+            for chunk in iter(lambda: stream.read(_CHUNK), b''):
+                self._checkpoint()
+                digest.update(chunk)
+        return digest.hexdigest() == release.sha256
+
+    def _check(self):
+        try:
+            candidate = self._candidate()
+            if candidate is None or parse_version(candidate[1]) < self._current_key:
+                with self._lock:
+                    self._checkpoint()
+                    self._set_phase('current', '已是此更新渠道中的最新版本。')
+                return
+            record, version = candidate
+            for filename in (MANIFEST_NAME, SIGNATURE_NAME):
+                find_asset(record, filename)
+            manifest_url = release_asset_url(self._repo, record['tag_name'], MANIFEST_NAME)
+            signature_url = release_asset_url(self._repo, record['tag_name'], SIGNATURE_NAME)
+            manifest = self._read(manifest_url, 256 * 1024)
+            signature = self._read(signature_url, 4096)
+            release = verified_release(self._repo, record, version, manifest, signature, self._public_key)
+            if parse_version(version) == self._current_key:
+                with self._lock:
+                    self._checkpoint()
+                    self._release = release
+                    self._set_phase('current', '已是此更新渠道中的最新版本。')
+                return
+            local = self._cached_file(release)
+            cached = self._matches_file(local, release)
+            with self._lock:
+                self._checkpoint()
+                self._release = release
+                if cached:
+                    self._staged = local
+                    self._bytes = release.size
+                    self._set_phase('downloaded', '已核对缓存中的安装程序。')
+                else:
+                    self._set_phase('available', '发现新版本。')
+        except (ValueError, OSError, _Cancelled) as exc:
+            self._failed(exc)
+        except Exception as exc:
+            log.exception('Unexpected error while checking updates')
+            self._failed(exc)
+
+    def _failed(self, exc, phase='error'):
+        with self._lock:
+            self._speed = 0
+            if self._cancel.is_set() or isinstance(exc, _Cancelled):
+                self._set_phase('cancelled', '已取消。')
+            else:
+                self._set_phase(phase, error=_message(exc))
+
+    def _download(self):
+        release = self._release
+        try:
+            self._cache.mkdir(parents=True, exist_ok=True)
+            destination = self._cached_file(release)
+            temp = tempfile.NamedTemporaryFile(dir=self._cache, prefix='.download-', suffix='.part', delete=False)
+            pending = Path(temp.name)
+            try:
+                self._receive(release, temp)
+                # The completion and cancellation decision must be atomic.
+                with self._lock:
+                    self._checkpoint()
+                    os.replace(pending, destination)
+                    self._staged = destination
+                    self._bytes = release.size
+                    self._speed = 0
+                    self._set_phase('downloaded', '下载完成，安装程序已通过 SHA256 验证。')
+            finally:
+                temp.close()
+                pending.unlink(missing_ok=True)
+        except (ValueError, OSError, _Cancelled) as exc:
+            self._failed(exc)
+        except Exception as exc:
+            log.exception('Unexpected error while downloading update')
+            self._failed(exc)
+
+    def _receive(self, release, temp):
+        downloaded, rate_bytes = 0, 0
+        start = last = monotonic()
+        digest = sha256()
+        self._checkpoint()
+        with temp, self._opener(release.url) as response:
+            while True:
+                self._checkpoint()
+                block = response.read(min(_CHUNK, release.size - downloaded + 1))
+                if not block:
+                    break
+                downloaded += len(block)
+                if downloaded > release.size:
+                    raise ValueError('安装包大小超过签名清单中的记录。')
+                temp.write(block)
+                digest.update(block)
+                now = monotonic()
+                with self._lock:
+                    self._bytes = downloaded
+                    if now - last >= .25:
+                        self._speed = round((downloaded - rate_bytes) / (now - last))
+                        last, rate_bytes = now, downloaded
+                    elif last == start:
+                        self._speed = round(downloaded / max(.01, now - start))
+            temp.flush()
+            os.fsync(temp.fileno())
+        if downloaded != release.size or digest.hexdigest() != release.sha256:
+            raise ValueError('安装包未通过完整性校验，请重新下载。')
+
+    def _launch_installer(self):
+        with self._lock:
+            path, release = self._staged, self._release
+        try:
+            if not self._matches_file(path, release):
+                with self._lock:
+                    self._staged, self._bytes = None, 0
+                raise ValueError('暂存安装包已损坏或移除，请重新下载。')
+            self._install(path, release.version, release.sha256)
+        except Exception as exc:
+            self._failed(exc, 'install_error')

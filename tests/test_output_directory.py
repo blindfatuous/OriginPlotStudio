@@ -1,0 +1,32 @@
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from studio_api import StudioAPI
+
+
+class OutputDirectoryTests(unittest.TestCase):
+    def test_shell_denial_still_returns_saved_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder) / '绘图结果'
+            directory.mkdir()
+            project = directory / '样品.opj'
+            image = directory / '样品.png'
+            project.write_bytes(b'project')
+            image.write_bytes(b'png')
+            api = StudioAPI()
+            api._result = {'project': str(project), 'image': str(image)}
+            with patch('studio_api.os.startfile', side_effect=PermissionError('拒绝访问')) as start:
+                reply = api.open_output()
+            start.assert_called_once_with(directory, 'open')
+            self.assertTrue(reply['ok'])
+            self.assertEqual(reply['output_folder'], {
+                'path': str(directory),
+                'files': [
+                    {'name': project.name, 'kind': 'project', 'size': 7},
+                    {'name': image.name, 'kind': 'image', 'size': 3},
+                ],
+            })
+            with patch('studio_api.os.startfile'):
+                self.assertIsNone(api.open_output()['output_folder'])

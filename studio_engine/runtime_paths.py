@@ -1,0 +1,31 @@
+"""Writable temporary files for this process and its Origin child process."""
+import os
+import tempfile
+from pathlib import Path
+from uuid import uuid4
+
+
+def writable(directory):
+    if not directory:
+        return False
+    probe = Path(directory) / ('autoplot_probe_' + uuid4().hex + '.tmp')
+    try:
+        with probe.open('xb') as stream:
+            stream.write(b'write check')
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def configure_temp(data_root):
+    """Keep usable TEMP/TMP; otherwise use app data without changing Windows."""
+    if all(writable(os.environ.get(key)) for key in ('TEMP', 'TMP')):
+        return None
+    fallback = Path(data_root).resolve() / 'runtime_temp'
+    fallback.mkdir(parents=True, exist_ok=True)
+    if not writable(fallback):
+        raise RuntimeError('临时目录不可写，请将程序放到可写文件夹：' + str(fallback))
+    os.environ['TEMP'] = os.environ['TMP'] = str(fallback)
+    tempfile.tempdir = str(fallback)
+    return str(fallback)

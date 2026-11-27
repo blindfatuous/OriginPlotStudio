@@ -1,0 +1,55 @@
+{
+  "templates": {
+    "cv": {
+      "file": "templates/CV1.opj",
+      "graph": "Graph2",
+      "layer": 1,
+      "axis_labels": {
+        "x": "Text1",
+        "y": "Text"
+      }
+    },
+    "gcd": {
+      "file": "templates/GCD2.opj",
+      "graph": "Graph1",
+      "layer": 1,
+      "axis_labels": {
+        "x": "Text1",
+        "y": "Text"
+      }
+    },
+    "capacitance": {
+      "file": "templates/不同电流密度GCD比容量对比.opj",
+      "graph": "Graph2",
+      "layer": 1,
+      "axis_labels": {
+        "x": "Text",
+        "y": "Text1"
+      }
+    },
+    "rate": {
+      "file": "templates/倍率性能模板.opj",
+      "graph": "Graph1",
+      "layer": 1,
+      "axis_labels": {
+        "x": "Text",
+        "y": "Text1"
+      }
+    },
+    "eis": {
+      "file": "templates/800度EIS.opj",
+      "graph": "Graph3",
+      "layer": 1,
+      "axis_labels": {
+        "x": "Text1",
+        "y": "Text"
+      }
+    },
+    "xrd": {
+      "file": "templates/XRD堆叠模板.opj",
+      "graph": "Graph1",
+      "layer": 1
+    }
+  },
+  "raster_dpi": 600
+}

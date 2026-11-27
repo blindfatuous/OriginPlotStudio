@@ -1,0 +1,490 @@
+{
+  "templates": {
+    "cv": {
+      "sha256": "ab994863202e7d054f3c7347298600a66bba73b42fec9d0d1faf617cc1af3e28",
+      "graphs": [
+        {
+          "name": "Graph2",
+          "layers": [
+            {
+              "plots": [
+                {
+                  "source_y": "Book1_B",
+                  "plot_type": 200.0,
+                  "line_color": 27154975.0,
+                  "line_width": 1500.0,
+                  "line_style": 0.0,
+                  "line_connection": 1.0,
+                  "symbol_kind": 0.0,
+                  "symbol_size": 9.0
+                }
+              ],
+              "graphic_objects": [
+                {
+                  "name": "APSample2",
+                  "text": "25%",
+                  "font": 1.0,
+                  "font_size": 12.0
+                },
+                {
+                  "name": "APSample1",
+                  "text": "0%",
+                  "font": 1.0,
+                  "font_size": 12.0
+                },
+                {
+                  "name": "YR",
+                  "text": "%(?Y)",
+                  "font": 1.0,
+                  "font_size": 22.0
+                },
+                {
+                  "name": "XT",
+                  "text": "%(?X)",
+                  "font": 1.0,
+                  "font_size": 22.0
+                },
+                {
+                  "name": "Text",
+                  "text": "\\f:Times New Roman(\\p199(intensity(a.u.)))",
+                  "font": 303.0,
+                  "font_size": 20.0
+                },
+                {
+                  "name": "Text1",
+                  "text": "\\f:Times New Roman(\\p199(2θ (°)))",
+                  "font": 303.0,
+                  "font_size": 20.0
+                },
+                {
+                  "name": "__BCO2",
+                  "text": "",
+                  "font": 0.0,
+                  "font_size": 0.0
+                },
+                {
+                  "name": "Legend",
+                  "text": "\\l(1) %(1)",
+                  "font": 303.0,
+                  "font_size": 16.0
+                },
+                {
+                  "name": "_202",
+                  "text": "",
+                  "font": 0.0,
+                  "font_size": 0.0
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "gcd": {
+      "sha256": "a963b2e7751d5d8929ae90f9423083527e43d1bf1d9ee27d668d0892b331485b",
+      "graphs": [
+        {
+          "name": "Graph1",
+          "layers": [
+            {
+              "plots": [
+                {
+                  "source_y": "Book1_B",
+                  "plot_type": 200.0,
+                  "line_color": 27154975.0,
+                  "line_width": 1500.0,
+                  "line_style": 0.0,
+                  "line_connection": 1.0,
+                  "symbol_kind": 0.0,
+                  "symbol_size": 9.0
+                }
+              ],
+              "graphic_objects": [
+                {
+                  "name": "APSample2",
+                  "text": "25%",
+                  "font": 1.0,
+                  "font_size": 12.0
+                },
+                {
+                  "name": "APSample1",
+                  "text": "0%",
+                  "font": 1.0,
+                  "font_size": 12.0
+                },
+                {
+                  "name": "YR",
+                  "text": "%(?Y)",
+                  "font": 1.0,
+                  "font_size": 22.0
+                },
+                {
+                  "name": "XT",
+                  "text": "%(?X)",
+                  "font": 1.0,
+                  "font_size": 22.0
+                },
+                {
+                  "name": "Text",
+                  "text": "\\f:Times New Roman(\\p199(intensity(a.u.)))",
+                  "font": 303.0,
+                  "font_size": 20.0
+                },
+                {
+                  "name": "Text1",
+                  "text": "\\f:Times New Roman(\\p199(2θ (°)))",
+                  "font": 303.0,
+                  "font_size": 20.0
+                },
+                {
+                  "name": "__BCO2",
+                  "text": "",
+                  "font": 0.0,
+                  "font_size": 0.0
+                },
+                {
+                  "name": "Legend",
+                  "text": "\\l(1) %(1)",
+                  "font": 303.0,
+                  "font_size": 16.0
+                },
+                {
+                  "name": "_202",
+                  "text": "",
+                  "font": 0.0,
+                  "font_size": 0.0
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "capacitance": {
+      "sha256": "46aec5909a2b5239bc38606290bf0da3d27024788e6eab62e72362fd052400c7",
+      "graphs": [
+        {
+          "name": "Graph2",
+          "layers": [
+            {
+              "plots": [
+                {
+                  "source_y": "Book1_B",
+                  "plot_type": 201.0,
+                  "line_color": 27154975.0,
+                  "line_width": 1500.0,
+                  "line_style": 0.0,
+                  "line_connection": 0.0,
+                  "symbol_kind": 1.0,
+                  "symbol_size": 9.0
+                }
+              ],
+              "graphic_objects": [
+                {
+                  "name": "APSample2",
+                  "text": "25%",
+                  "font": 1.0,
+                  "font_size": 12.0
+                },
+                {
+                  "name": "APSample1",
+                  "text": "0%",
+                  "font": 1.0,
+                  "font_size": 12.0
+                },
+                {
+                  "name": "YR",
+                  "text": "%(?Y)",
+                  "font": 1.0,
+                  "font_size": 22.0
+                },
+                {
+                  "name": "XT",
+                  "text": "%(?X)",
+                  "font": 1.0,
+                  "font_size": 22.0
+                },
+                {
+                  "name": "Text1",
+                  "text": "\\f:Times New Roman(\\p199(intensity(a.u.)))",
+                  "font": 303.0,
+                  "font_size": 20.0
+                },
+                {
+                  "name": "Text",
+                  "text": "\\f:Times New Roman(\\p199(2θ (°)))",
+                  "font": 303.0,
+                  "font_size": 20.0
+                },
+                {
+                  "name": "__BCO2",
+                  "text": "",
+                  "font": 0.0,
+                  "font_size": 0.0
+                },
+                {
+                  "name": "Legend",
+                  "text": "\\l(1) %(1)",
+                  "font": 303.0,
+                  "font_size": 16.0
+                },
+                {
+                  "name": "_202",
+                  "text": "",
+                  "font": 0.0,
+                  "font_size": 0.0
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rate": {
+      "sha256": "f9e2aee153d571242f5cfb09b179e952e6df7d441a18b768174181a986a01209",
+      "graphs": [
+        {
+          "name": "Graph1",
+          "layers": [
+            {
+              "plots": [
+                {
+                  "source_y": "Book1_B",
+                  "plot_type": 201.0,
+                  "line_color": 27154975.0,
+                  "line_width": 1500.0,
+                  "line_style": 0.0,
+                  "line_connection": 0.0,
+                  "symbol_kind": 1.0,
+                  "symbol_size": 9.0
+                }
+              ],
+              "graphic_objects": [
+                {
+                  "name": "Text2",
+                  "text": "Stage",
+                  "font": 303.0,
+                  "font_size": 14.0
+                },
+                {
+                  "name": "APSample2",
+                  "text": "25%",
+                  "font": 1.0,
+                  "font_size": 12.0
+                },
+                {
+                  "name": "APSample1",
+                  "text": "0%",
+                  "font": 1.0,
+                  "font_size": 12.0
+                },
+                {
+                  "name": "YR",
+                  "text": "%(?Y)",
+                  "font": 1.0,
+                  "font_size": 22.0
+                },
+                {
+                  "name": "XT",
+                  "text": "%(?X)",
+                  "font": 1.0,
+                  "font_size": 22.0
+                },
+                {
+                  "name": "Text1",
+                  "text": "\\f:Times New Roman(\\p199(intensity(a.u.)))",
+                  "font": 303.0,
+                  "font_size": 20.0
+                },
+                {
+                  "name": "Text",
+                  "text": "\\f:Times New Roman(\\p199(2θ (°)))",
+                  "font": 303.0,
+                  "font_size": 20.0
+                },
+                {
+                  "name": "__BCO2",
+                  "text": "",
+                  "font": 0.0,
+                  "font_size": 0.0
+                },
+                {
+                  "name": "Legend",
+                  "text": "\\l(1) %(1)",
+                  "font": 303.0,
+                  "font_size": 16.0
+                },
+                {
+                  "name": "_202",
+                  "text": "",
+                  "font": 0.0,
+                  "font_size": 0.0
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "eis": {
+      "sha256": "40e70ca144edae9f4dc94e9cd7ba98628988c44f1c3b8a69c9c8415e18de2139",
+      "graphs": [
+        {
+          "name": "Graph3",
+          "layers": [
+            {
+              "plots": [
+                {
+                  "source_y": "Book1_B",
+                  "plot_type": 202.0,
+                  "line_color": 27154975.0,
+                  "line_width": 1500.0,
+                  "line_style": 0.0,
+                  "line_connection": 1.0,
+                  "symbol_kind": 1.0,
+                  "symbol_size": 9.0
+                }
+              ],
+              "graphic_objects": [
+                {
+                  "name": "APSample2",
+                  "text": "25%",
+                  "font": 1.0,
+                  "font_size": 12.0
+                },
+                {
+                  "name": "APSample1",
+                  "text": "0%",
+                  "font": 1.0,
+                  "font_size": 12.0
+                },
+                {
+                  "name": "YR",
+                  "text": "%(?Y)",
+                  "font": 1.0,
+                  "font_size": 22.0
+                },
+                {
+                  "name": "XT",
+                  "text": "%(?X)",
+                  "font": 1.0,
+                  "font_size": 22.0
+                },
+                {
+                  "name": "Text",
+                  "text": "\\f:Times New Roman(\\p199(intensity(a.u.)))",
+                  "font": 303.0,
+                  "font_size": 20.0
+                },
+                {
+                  "name": "Text1",
+                  "text": "\\f:Times New Roman(\\p199(2θ (°)))",
+                  "font": 303.0,
+                  "font_size": 20.0
+                },
+                {
+                  "name": "__BCO2",
+                  "text": "",
+                  "font": 0.0,
+                  "font_size": 0.0
+                },
+                {
+                  "name": "Legend",
+                  "text": "\\l(1) %(1)",
+                  "font": 303.0,
+                  "font_size": 16.0
+                },
+                {
+                  "name": "_202",
+                  "text": "",
+                  "font": 0.0,
+                  "font_size": 0.0
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "xrd": {
+      "sha256": "cf3871d5e48b4072b6e0aa98053c8bfa17b4a166a3f56372bc87a01869783009",
+      "graphs": [
+        {
+          "name": "Graph1",
+          "layers": [
+            {
+              "plots": [
+                {
+                  "source_y": "Book1_B",
+                  "plot_type": 200.0,
+                  "line_color": 27154975.0,
+                  "line_width": 1500.0,
+                  "line_style": 0.0,
+                  "line_connection": 1.0,
+                  "symbol_kind": 0.0,
+                  "symbol_size": 9.0
+                }
+              ],
+              "graphic_objects": [
+                {
+                  "name": "APSample2",
+                  "text": "25%",
+                  "font": 1.0,
+                  "font_size": 12.0
+                },
+                {
+                  "name": "APSample1",
+                  "text": "0%",
+                  "font": 1.0,
+                  "font_size": 12.0
+                },
+                {
+                  "name": "YR",
+                  "text": "%(?Y)",
+                  "font": 1.0,
+                  "font_size": 22.0
+                },
+                {
+                  "name": "XT",
+                  "text": "%(?X)",
+                  "font": 1.0,
+                  "font_size": 22.0
+                },
+                {
+                  "name": "YL",
+                  "text": "\\f:Times New Roman(\\p199(intensity(a.u.)))",
+                  "font": 303.0,
+                  "font_size": 20.0
+                },
+                {
+                  "name": "XB",
+                  "text": "\\f:Times New Roman(\\p199(2θ (°)))",
+                  "font": 303.0,
+                  "font_size": 20.0
+                },
+                {
+                  "name": "__BCO2",
+                  "text": "",
+                  "font": 0.0,
+                  "font_size": 0.0
+                },
+                {
+                  "name": "Legend",
+                  "text": "\\l(1) %(1)",
+                  "font": 303.0,
+                  "font_size": 16.0
+                },
+                {
+                  "name": "_202",
+                  "text": "",
+                  "font": 0.0,
+                  "font_size": 0.0
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
