@@ -50,6 +50,7 @@ class StudioAPI:
     def __init__(self, output_root=None):
         self._lock = RLock()
         self._datasets = {}
+        self._source_aliases = {}
         self._import_issues = {}
         self._mappings = {}
         self._row_modes = {}
@@ -219,17 +220,20 @@ class StudioAPI:
         return self.get_state()
 
     def _add_files(self, candidates, sources=None, first_row=None):
-        previous = {Path(entry.metadata.get('import_source', entry.source_path)) for entry in self._datasets.values()}
+        previous = {self._source_identity(Path(entry.metadata.get('import_source', entry.source_path)))
+                    for entry in self._datasets.values()}
         loaded = {}
         failures = []
         for path in dict.fromkeys(candidates):
             source = sources[path] if sources is not None else None
             original = source or path
+            identity = self._source_identity(original)
             identified = original.parent != Path('.')
-            if identified and original in previous:
+            if identified and identity in previous:
                 continue
             existing_issue = next((key for key, (old, hint, _) in self._import_issues.items()
-                                   if old == path or (identified and (hint or old) == original)), None)
+                                   if old == path or (identified and self._source_identity(hint or old) == identity)),
+                                  None)
             try:
                 items = load_file(path, source_path=source, first_row=first_row)
                 if not items:
@@ -237,7 +241,7 @@ class StudioAPI:
                 for entry in items:
                     entry.metadata['import_source'] = str(original)
                     loaded[uuid4().hex] = entry
-                previous.add(original)
+                previous.add(identity)
                 if existing_issue:
                     del self._import_issues[existing_issue]
             except DataRegionError as exc:
@@ -257,12 +261,18 @@ class StudioAPI:
             self._error = '\n'.join(failures)
         return self._state()
 
+    def _source_identity(self, source):
+        return self._source_aliases.get(source, source)
+
     @bridge_action
     def import_paths(self, paths):
-        candidates = [Path(p).resolve() for p in paths]
+        candidates = {Path(p).absolute(): Path(p).resolve() for p in paths}
         with self._lock:
             self._ensure_idle()
-            return self._add_files(candidates)
+            # Remember aliases of files explicitly opened on disk. Uploaded
+            # source hints remain display-only and are never resolved on disk.
+            self._source_aliases.update(candidates)
+            return self._add_files(candidates.values())
 
     @bridge_action
     def import_uploads(self, files):
@@ -335,6 +345,7 @@ class StudioAPI:
         with self._lock:
             self._ensure_idle()
             self._datasets.clear()
+            self._source_aliases.clear()
             self._mappings.clear()
             self._row_modes.clear()
             self._undo_mapping = None

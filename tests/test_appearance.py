@@ -12,7 +12,7 @@ from studio_api import StudioAPI
 class AppearanceTests(TestCase):
     def test_theme_survives_new_desktop_server_and_port(self):
         with TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             page = root / 'web'
             page.mkdir()
             (page / 'index.html').write_text('<html lang="zh-CN"></html>', encoding='utf-8')

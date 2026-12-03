@@ -9,7 +9,7 @@ from studio_api import StudioAPI
 class OutputDirectoryTests(unittest.TestCase):
     def test_settings_opens_default_directory_without_a_plot(self):
         with tempfile.TemporaryDirectory() as folder:
-            directory = Path(folder) / '绘图结果'
+            directory = Path(folder).resolve() / '绘图结果'
             api = StudioAPI(directory)
             self.assertIsNone(api.get_state()['result'])
             self.assertEqual(api.get_state()['results_directory'], str(directory))
