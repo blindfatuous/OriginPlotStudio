@@ -6,6 +6,7 @@ export type Dataset = {
   source_folder: string
   needs_sample: boolean
   mode_hint: string
+  rate_axes: { x: string; y: Record<string, string> } | null
   confirmed_start_row: number | null
   sheet: string
   kind: string
@@ -123,7 +124,7 @@ export const modes: Mode[] = [
   { id: 'gcd', label: 'GCD 末圈充放电' },
   { id: 'gcd_discharge', label: 'GCD 仅放电' },
   { id: 'capacitance', label: '比电容对比' },
-  { id: 'rate', label: '倍率性能' },
+  { id: 'rate', label: '倍率循环图' },
   { id: 'eis', label: 'EIS 阻抗与局部放大' },
   { id: 'xrd', label: 'XRD 归一化堆叠' },
 ]

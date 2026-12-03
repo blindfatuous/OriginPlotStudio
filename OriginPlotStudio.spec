@@ -1,5 +1,5 @@
 from pathlib import Path
-from PyInstaller.utils.hooks import collect_dynamic_libs
+from PyInstaller.utils.hooks import collect_dynamic_libs, copy_metadata
 
 root = Path(SPECPATH)
 engine = root / 'studio_engine'
@@ -15,6 +15,7 @@ datas = [(str(root / 'ui' / 'dist'), 'ui/dist'),
          (str(engine / 'release_templates'), 'studio_engine/release_templates')]
 datas += [(str(native / name), 'native/bin') for name in host_files]
 datas += [(str(root / 'packaging' / 'bin' / 'UpdateHandoff.exe'), 'packaging/bin')]
+datas += copy_metadata('NewareNDA') + copy_metadata('xmltodict')
 binaries = collect_dynamic_libs('OriginExt')
 analysis = Analysis(
     [str(root / 'desktop.py')], pathex=[str(root)], datas=datas, binaries=binaries,

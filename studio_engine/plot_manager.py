@@ -25,11 +25,20 @@ def compute_axis_limits(curves, kind, aspect=1.0):
         span = hi - lo
         if span <= 0:
             span = max(abs(lo) * 0.1, 1.0)
+        if kind == 'rate' and axis == 'x':
+            stride = max(1, span / 6)
+            decade = 10 ** math.floor(math.log10(stride))
+            tick = next(k * decade for k in (1, 2, 5, 10) if k * decade >= stride)
+            gap = max(1, .03 * span)
+            limits[axis] = (max(0, lo - gap), hi + gap, tick)
+            continue
         raw = span / 5.0
         scale = 10 ** math.floor(math.log10(raw))
         step = next((n * scale for n in [1, 2, 5, 10] if n * scale >= raw), 10 * scale)
 
-        if kind in ('capacitance', 'rate') and axis == 'y':
+        if kind == 'rate' and axis == 'y' and curves[0].get('analysis', {}).get('stages'):
+            pad_lo, pad_hi = .09 * span, .36 * span
+        elif kind in ('capacitance', 'rate') and axis == 'y':
             pad_lo, pad_hi = 0.08 * span, 0.14 * span
         else:
             pad_lo, pad_hi = 0.04 * span, 0.06 * span
@@ -124,6 +133,17 @@ class PlotManager:
                 columns.append(p['raw_y'])
                 labels.append('Raw intensity (unaltered)')
                 units.append('a.u.')
+            if kind == 'rate':
+                from .rate_curves import worksheet_details
+                labels[0] = 'Cycle number'
+                ds = p['dataset']
+                if ds.metadata.get('rate_axes'):
+                    comments[0] += f' | {ds.source_path.name} | SHA-256 {ds.metadata["sha256"]}'
+                    comments[1] += ' | 容量取工步末次记录。比容量 = 放电容量 (mAh) / 文件活性物质质量 (g)。'
+                for label, unit, values in worksheet_details(p):
+                    columns.append(values)
+                    labels.append(label)
+                    units.append(unit)
             books.append(self.c.write_sheet(f'APData{i+1}', columns, labels, units, comments))
         self.c.activate(graph, li)
         self.c.execute('layer -gu;')
@@ -197,25 +217,7 @@ class PlotManager:
         elif kind != 'custom':
             self.fit_legend(curves, kind, axis_limits)
         if kind == 'rate':
-            stage_objects = [o for o in g['layers'][li - 1]['graphic_objects'] if re.fullmatch('Text[2-9][0-9]*', o['name'])]
-            for o in stage_objects:
-                self.c.execute(o['name'] + '.show=0;')
-            # Label the measured stage sequence. No extra cycles or recovery are generated.
-            first = curves[0]
-            starts = first['analysis'].get('stage_start_indices', [])
-            if starts and stage_objects:
-                style = next((o for o in stage_objects if o['name'] == 'Text2'), stage_objects[0])
-                dens = first['analysis']['current_density_A_g']
-                ytop = self.c.number('layer.y.to')
-                ybottom = self.c.number('layer.y.from')
-                for si, start in enumerate(starts):
-                    end = starts[si + 1] - 1 if si + 1 < len(starts) else len(first['x']) - 1
-                    name = 'APStage' + str(si + 1)
-                    self.c.execute(f'label -n {name} {ltquote(str(dens[start])+" A/g")};')
-                    self.c.execute(
-                        f'{name}.font={style["font"]};{name}.fsize={style["font_size"]};'
-                        f'{name}.x={float((first["x"][start]+first["x"][end])/2)};{name}.y={ytop-.08*(ytop-ybottom)};'
-                    )
+            self.format_rate(curves, g['layers'][li - 1]['graphic_objects'])
         self.c.execute('layer -c;')
         if int(self.c.number('count') or 0) != len(curves):
             raise RuntimeError('曲线数量校验失败')
@@ -231,6 +233,44 @@ class PlotManager:
                 p['analysis']['inset'] = inset
         assert sha256(path) == before, '模板文件被改写'
         return graph, links, work
+
+    def format_rate(self, curves, objects):
+        from .rate_curves import shared_stages
+        c = self.c
+        c.clear_sample_labels()
+        for obj in objects:
+            if obj['name'] in ('XB', 'YL') or re.fullmatch(r'Text\d*', obj['name']):
+                c.execute(obj['name'] + '.show=0;')
+        c.execute('layer.x.showLabels=1;layer.y.showLabels=1;layer.maxpts=0;')
+        ds = curves[0]['dataset']
+        if len(curves) == 1 and ds.metadata.get('rate_axes') and not ds.metadata.get('sample_label'):
+            c.execute('legend.show=0;')
+        x0, x1 = c.number('layer.x.from'), c.number('layer.x.to')
+        y0, y1 = c.number('layer.y.from'), c.number('layer.y.to')
+        # Both supplied rate templates use free text for axis titles. Their
+        # saved positions refer to the seed data's coordinate range.
+        annotations = [
+            ('APRateX', curves[0]['x_title'], (x0+x1)/2, y0-.13*(y1-y0), 24, 0),
+            ('APRateY', curves[0]['y_title'], x0-.125*(x1-x0), (y0+y1)/2, 24, 90),
+        ]
+        stages = shared_stages(curves)
+        centers = [(a + b) / 2 for a, b, _ in stages]
+        # In dense protocols keep exact currents in the worksheet. Only add
+        # a shared annotation band when all stage captions will fit.
+        labels = [f'{v:.3g}' for _, _, v in stages]
+        fractions = [(x-x0)/(x1-x0) for x in centers]
+        crowded = any(q-p < .019 * (len(a)+len(b))/2 + .018
+                      for p, q, a, b in zip(fractions, fractions[1:], labels, labels[1:]))
+        if stages and not crowded:
+            title = 'Current density (A/g)' if curves[0]['analysis']['stage_unit'] == 'A/g' else 'Current (mA)'
+            annotations.append(('APRateUnit', title, (x0+x1)/2, y1-.065*(y1-y0), 16, 0))
+            annotations.extend((f'APStage{i}', label, x, y1-.16*(y1-y0), 16, 0)
+                               for i, (label, x) in enumerate(zip(labels, centers), 1))
+        for name, caption, x, y, size, angle in annotations:
+            c.execute(f'label -n {name} {ltquote(caption)};{name}.attach=2;'
+                      f'{name}.font=font(Times New Roman);{name}.fsize={size};{name}.rotate={angle};'
+                      f'{name}.x={x:.12g};{name}.y={y:.12g};')
+        curves[0]['analysis']['rate_annotations'] = annotations
 
     def format_xrd(self, curves):
         c = self.c

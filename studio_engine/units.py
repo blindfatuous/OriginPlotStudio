@@ -7,15 +7,20 @@ import unicodedata
 SCALE = {
     'V': 1, 'mV': 1e-3, 'A': 1, 'mA': 1e-3, 'µA': 1e-6,
     'A/g': 1, 'mA/g': 1e-3, 'µA/g': 1e-6, 'F/g': 1, 'mF/g': 1e-3, 'µF/g': 1e-6,
+    'mAh/g': 1, 'Ah/g': 1000, 'µAh/g': 1e-3, 'mAh': 1, 'Ah': 1000, 'µAh': 1e-3,
     's': 1, 'ms': 1e-3, 'min': 60, 'deg': 1, 'rad': 180 / math.pi,
     'Ohm': 1, 'kOhm': 1e3, 'MOhm': 1e6, 'mOhm': 1e-3, 'µOhm': 1e-6,
     '圈数': 1, '原始强度': 1, '原始数值': 1,
 }
 IMPEDANCE = ('Ohm', 'kOhm', 'MOhm', 'mOhm', 'µOhm')
 CURRENT_DENSITY = ('A/g', 'mA/g', 'µA/g')
+SPECIFIC_CAPACITY = ('mAh/g', 'Ah/g', 'µAh/g')
+CAPACITY = ('mAh', 'Ah', 'µAh')
+CAPACITANCE = ('F/g', 'mF/g', 'µF/g')
 UNITS = {
     'potential': ('V', 'mV'), 'current': ('A', 'mA', 'µA', *CURRENT_DENSITY),
-    'current_density': CURRENT_DENSITY, 'capacitance': ('F/g', 'mF/g', 'µF/g'),
+    'current_density': CURRENT_DENSITY, 'capacitance': CAPACITANCE,
+    'rate_value': (*SPECIFIC_CAPACITY, *CAPACITY, *CAPACITANCE),
     'time': ('s', 'ms', 'min'), 'cycle': ('圈数',), 'two_theta': ('deg', 'rad'),
     'intensity': ('原始强度',), 'z_real': IMPEDANCE,
     'z_imag': tuple(f'{sign} / {unit}' for sign in ('Im(Z)', '-Im(Z)') for unit in IMPEDANCE),
@@ -33,7 +38,7 @@ def _key(text):
 
 # Capacity is a different physical quantity. Recognize it so the mapping
 # dialog cannot relabel it as capacitance even when a unit is chosen by hand.
-_KNOWN = {_key(unit): unit for unit in (*SCALE, 'mAh/g', 'Ah/g', 'µAh/g')}
+_KNOWN = {_key(unit): unit for unit in SCALE}
 _KNOWN.update({name: 's' for name in ('sec', 'secs', 'second', 'seconds')})
 _KNOWN.update({name: 'deg' for name in ('°', 'degree', 'degrees')})
 _KNOWN.update({'radian': 'rad', 'radians': 'rad', 'KOhm': 'kOhm'})

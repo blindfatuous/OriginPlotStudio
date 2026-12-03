@@ -58,6 +58,21 @@ def verify_graph(c, project, graph, curves, links):
         count = len(p['x']) if source_rows is None else len(source_rows)
         if int(c.number('apX.nrows') or 0)!=count:raise RuntimeError('工程重开后数据行数不一致')
         first, last = link.get('plot_rows', (1, count))
+        if p['kind'] == 'rate':
+            from .rate_curves import worksheet_details
+            c.execute('get apTrace -pt apType;get apTrace -b apFirst;get apTrace -e apLast;')
+            if [c.number('apType'), c.number('apFirst'), c.number('apLast')] != [201, first, last]:
+                raise RuntimeError('工程重开后倍率散点或显示圈数不一致。')
+            for name, caption, x, y, _, angle in p['analysis'].get('rate_annotations', []):
+                if (c.string(name+'.text$') != caption or c.number(name+'.show') != 1 or c.number(name+'.rotate') != angle or
+                        not np.allclose([c.number(name+'.x'), c.number(name+'.y')], [x,y], rtol=1e-4, atol=.02)):
+                    raise RuntimeError(f'工程重开后倍率标注 {caption} 发生变化。')
+            expected = [p['x'], p['y'], *(v for _, _, v in worksheet_details(p))]
+            for ci, values in enumerate(expected):
+                actual = np.asarray(c.read_column(bk, ci, count), dtype=float).ravel()
+                if actual.shape != values.shape or not np.allclose(actual, values, rtol=1e-10, atol=1e-12):
+                    raise RuntimeError(f'工程重开后 {bk} 第 {ci+1} 列与逐圈数据不一致。')
+            continue
         if is_eis:
             c.execute(f'range apTrace=[{graph}]{link["layer"]}!{link["plot"]};get apTrace -b apFirst;get apTrace -e apLast;'
                       'get apTrace -pt apType;get apTrace -d apDash;')

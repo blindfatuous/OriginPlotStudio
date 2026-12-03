@@ -23,7 +23,7 @@ const modeHelp: Record<string,string> = {
   gcd:'各曲线显示最后一次完整充放电，从 0 s 开始。',
   gcd_discharge:'各曲线仅显示最后一个完整放电段。',
   capacitance:'用表中比电容与电流密度绘制对比。',
-  rate:'按循环编号显示比电容。',
+  rate:'每圈一个点。新威 NDA 按实测恒流放电汇总，逐圈表格沿用所选容量或比电容单位。',
   eis:'绘制 Nyquist 图与局部放大图。',
   xrd:'各曲线按最大强度归一化后堆叠。',
   custom:'按所选单图层 Origin 工程的 X/Y 列绘制。',
@@ -288,12 +288,12 @@ export function App() {
   ]
   const description: Record<Section, [string,string]> = {
     work:['绘图工作台','导入实测数据，选择模板，在 Origin 中查看和编辑绘图结果。'],
-    data:['数据浏览','筛选、检查和导出已导入的原始测量数据。'],
+    data:['数据浏览','筛选、检查和导出测量数据或逐圈放电汇总。'],
     result:['绘图结果','查看最近生成的图片，或打开可编辑的 Origin 工程。'],
     settings:['设置','查看版本信息，管理软件更新。'],
   }
   return <div className="studio">
-    <input ref={filesPicker} type="file" hidden multiple accept=".txt,.csv,.tsv,.xy,.dat,.asc,.mpt,.xls,.xlsx"
+    <input ref={filesPicker} type="file" hidden multiple accept=".txt,.csv,.tsv,.xy,.dat,.asc,.mpt,.xls,.xlsx,.nda"
       onChange={event=>{importFiles(Array.from(event.target.files ?? []));event.target.value=''}}/>
     <input ref={templatePicker} type="file" hidden accept=".opj,.opju"
       onChange={event=>{importTemplate(event.target.files?.[0]);event.target.value=''}}/>
@@ -334,7 +334,7 @@ export function App() {
               <div className="card-heading"><span className="tile-icon"><Database size={18}/></span><div><h2>测量数据</h2><p>支持一次导入多份文件</p></div>{state.rows.length>0 && <span className="data-count">{state.rows.length} 组</span>}</div>
               <button type="button" className={'drop-area'+(dragging?' drag-active':'')} disabled={busy} onClick={() => void chooseFiles()}>
                 <div className="drop-icon"><Upload size={23}/></div><strong>{dragging?'松开鼠标以导入':'将文件拖到这里'}</strong>
-                <span>或点击选择 TXT、CSV、XY、Excel 文件</span>
+                <span>或选择新威 NDA、TXT、CSV、XY、Excel 文件</span>
               </button>
             </Card>
             <Card className="template-card">
@@ -347,7 +347,8 @@ export function App() {
                   {state.custom_template && <option value="custom">自选工程 · {basename(state.custom_template)}</option>}
                 </select><ChevronDown size={14}/>
               </div>
-              <p className="mode-help">{modeHelp[state.mode] || modeHint || (state.rows.length ? '本批数据未匹配到同一模板，请确认实验类型。' : '导入后可识别数据类型，也可手动指定模板。')}</p>
+              <p className="mode-help">{state.mode==='rate' && state.rows.length===1 && state.rows[0].rate_axes
+                ? state.rows[0].mode_hint : modeHelp[state.mode] || modeHint || (state.rows.length ? '本批数据未匹配到同一模板，请确认实验类型。' : '导入后可识别数据类型，也可手动指定模板。')}</p>
               {state.graphs.length>0 && <label className="graph-select">图页<select value={state.custom_graph || ''} disabled={busy} onChange={e => void run(() => api()?.choose_graph(e.target.value))}><option value="" disabled>请选择图页</option>{state.graphs.map(graph => <option key={graph}>{graph}</option>)}</select></label>}
               <div className="template-actions">
                 <Button variant="outline" onClick={() => templatePicker.current?.click()} disabled={busy}><FolderOpen size={16}/>浏览工程</Button>
@@ -487,17 +488,18 @@ function MappingDialog({dataset,state,busy,close,save}:{dataset:Dataset,state:St
   const [sample,setSample]=useState(dataset.sample_label)
   const [xUnit,setXUnit]=useState(dataset.x_unit || (state.x_units.length===1?state.x_units[0]:''))
   const [yUnit,setYUnit]=useState(dataset.y_unit || (state.y_units.length===1?state.y_units[0]:''))
+  const rateAxes = state.mode === 'rate' ? dataset.rate_axes : null
   const unitOptions = (values:string[]) => <><option value="" disabled>请选择单位</option>{values.map(value=><option key={value}>{value}</option>)}</>
-  const columns = <><option value="" disabled>请选择数据列</option>{dataset.columns.map(column=><option key={column}>{column}</option>)}</>
+  const columnOptions = (names: string[]) => <><option value="" disabled>请选择数据列</option>{names.map(column=><option key={column}>{column}</option>)}</>
   return <Dialog open onOpenChange={open=>{if (!open&&!busy)close()}}>
     <DialogContent><DialogHeader><DialogTitle>样品与数据列</DialogTitle><DialogDescription>{dataset.path} {dataset.sheet}</DialogDescription></DialogHeader>
       <form onSubmit={e=>{e.preventDefault();void save(x,y,xUnit,yUnit,sample)}}>
         <div className="column-form">
           <label className="sample-name">样品名{dataset.needs_sample?'（必填）':'（可选）'}<Input value={sample} onChange={e=>setSample(e.target.value)} placeholder={dataset.source_folder||'填写用于区分来源的名称'}/></label>
-          <label>X 列<select value={x} onChange={e=>{setX(e.target.value);setXUnit(state.x_units.length===1?state.x_units[0]:'')}}>{columns}</select></label>
-          <label>X 单位<select value={xUnit} onChange={e=>setXUnit(e.target.value)}>{unitOptions(state.x_units)}</select></label>
-          <label>Y 列<select value={y} onChange={e=>{setY(e.target.value);setYUnit(state.y_units.length===1?state.y_units[0]:'')}}>{columns}</select></label>
-          <label>Y 单位<select value={yUnit} onChange={e=>setYUnit(e.target.value)}>{unitOptions(state.y_units)}</select></label>
+          <label>X 列<select aria-label="X 列" value={x} onChange={e=>{setX(e.target.value);setXUnit(state.x_units.length===1?state.x_units[0]:'')}}>{columnOptions(rateAxes?[rateAxes.x]:dataset.columns)}</select></label>
+          <label>X 单位<select aria-label="X 单位" value={xUnit} onChange={e=>setXUnit(e.target.value)}>{unitOptions(state.x_units)}</select></label>
+          <label>Y 列<select aria-label="Y 列" value={y} onChange={e=>{setY(e.target.value);setYUnit(rateAxes?.y[e.target.value] || (state.y_units.length===1?state.y_units[0]:''))}}>{columnOptions(rateAxes?Object.keys(rateAxes.y):dataset.columns)}</select></label>
+          <label>Y 单位<select aria-label="Y 单位" value={yUnit} onChange={e=>setYUnit(e.target.value)}>{unitOptions(rateAxes && rateAxes.y[y]?[rateAxes.y[y]]:state.y_units)}</select></label>
         </div>
         <div className="dialog-actions"><Button variant="outline" type="button" onClick={close} disabled={busy}>取消</Button><Button disabled={busy||!x||!y||x===y||!xUnit||!yUnit||(dataset.needs_sample&&!sample.trim())} type="submit">应用</Button></div>
       </form>
@@ -522,7 +524,8 @@ function DataDialog({dataset,dark,mode,close,map}:{dataset:Dataset,dark:boolean,
   const series=preview?.series
   const plotSeries=useMemo(()=>series?[series,...(series.traces||[])].map(trace=>({
     name:trace.name||dataset.name,points:trace.x.map((x,i)=>[x,trace.y[i]] as const),color:trace.color,
-  })):[],[series,dataset.name])
+    kind:mode==='rate'?'scatter' as const:'line' as const,
+  })):[],[series,dataset.name,mode])
   const chartError=error||preview?.series_error||''
   const totalPages=Math.max(1,Math.ceil((preview?.total||0)/RAW_PAGE_SIZE))
   return <Dialog open onOpenChange={open=>{if(!open)close()}}>
@@ -530,6 +533,7 @@ function DataDialog({dataset,dark,mode,close,map}:{dataset:Dataset,dark:boolean,
       <Suspense fallback={<div className="table-empty" role="status">正在加载图表…</div>}>
         <PlotPreview series={plotSeries} xLabel={series?.x_title} yLabel={series?.y_title} dark={dark} state={loading?'loading':chartError?'error':'idle'} error={chartError} className="data-plot"/>
       </Suspense>
+      {dataset.rate_axes && <p className="mode-help">逐圈放电汇总 · {dataset.mode_hint}</p>}
       <div className="raw-table">
         <Table><TableHeader><TableRow>{preview?.columns.map((column,i)=><TableHead key={i}>{column}</TableHead>)}</TableRow></TableHeader>
           <TableBody>{preview?.rows.map((row,i)=><TableRow key={i}>{row.map((cell,j)=><TableCell key={j}>{cell??''}</TableCell>)}</TableRow>)}</TableBody>

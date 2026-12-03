@@ -2,6 +2,7 @@ pywin32==312
 originpro==1.1.15
 numpy==2.5.4
 pandas==3.0.6
+NewareNDA==2026.6.11
 openpyxl==3.1.5
 xlrd==2.0.2
 Pillow==12.3.0

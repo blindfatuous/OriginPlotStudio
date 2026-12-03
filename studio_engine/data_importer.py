@@ -1,6 +1,6 @@
 """Conservative text/Excel importer. Never drops malformed measurement rows."""
 from . import bootstrap
-from .units import IMPEDANCE, SCALE, UNITS, declared_unit
+from .units import CAPACITY, SPECIFIC_CAPACITY, IMPEDANCE, SCALE, UNITS, declared_unit
 from dataclasses import dataclass, field
 from pathlib import Path
 import re, json, csv, io, hashlib
@@ -29,14 +29,19 @@ class Dataset:
         # Display metadata only. The actual file is read exclusively via self.path.
         return Path(self.metadata.get('source_path', self.path))
 
-SUPPORTED={'.txt','.csv','.tsv','.xy','.dat','.asc','.mpt','.xlsx','.xls'}
+    @property
+    def display_frame(self):
+        # NDA already exposes the exact first and last record IDs per cycle.
+        return self.frame.drop(columns='source_row') if self.metadata.get('rate_axes') else self.frame
+
+SUPPORTED={'.txt','.csv','.tsv','.xy','.dat','.asc','.mpt','.xlsx','.xls','.nda'}
 PROFILES=bootstrap.ROOT/'import_profiles.json'
 
 ROLE_PATTERNS = {
     'potential': r'potential|voltage|电位|电压|^Ewe|^E\s*[/\(]',
     'time': r'^time|时间|^t\s*[/\(]',
     'current_density': r'current.?density|电流密度|(?:[mµμu]?A)\s*(?:/\s*g|[·⋅ ]*g\s*[\^⁻−-])|^j\s*[/\(]',
-    'capacitance': r'capacitance|比电容|电容|F\s*[/·]?\s*g(?:\b|\^|\+|\-)',
+    'capacitance': r'capacitance|比电容|(?<![充放])电容|F\s*[/·]?\s*g(?:\b|\^|\+|\-)',
     'cycle': r'cycle|循环|圈数', 'current': r'^current|电流|^I\s*[/\(]',
     'sample': r'^sample|样品', 'scan_rate': r'scan.?rate|扫描速率',
     'frequency': r'freq|频率|^f\s*[/\[(]\s*[mkuµμ]?hz',
@@ -56,6 +61,19 @@ def _column_mapping(columns):
             matches = [name for name in matches if not re.search(ROLE_PATTERNS['current_density'], name, re.I)]
         if len(matches) == 1:
             mapping[role] = matches[0]
+    if '循环序号' in columns:
+        mapping['cycle'] = '循环序号'
+    if 'cycle' in mapping:
+        # Preserve a declared capacitance table; capacity is a separate dimension.
+        if 'capacitance' in mapping:
+            mapping['rate_value'] = mapping['capacitance']
+        else:
+            for units in (SPECIFIC_CAPACITY, CAPACITY):
+                candidates = [col for col in columns if declared_unit(col) in units]
+                discharge = [col for col in candidates if re.search(r'discharg|dchg|放电', col, re.I)]
+                if len(discharge or candidates) == 1:
+                    mapping['rate_value'] = (discharge or candidates)[0]
+                    break
     return mapping
 
 
@@ -261,7 +279,8 @@ def infer(ds):
     ds.metadata.pop('suggestion', None)
     if {'z_real','z_imag'} <= mapping.keys():ds.kind='eis'
     elif {'two_theta','intensity'} <= mapping.keys():ds.kind='xrd'
-    elif {'cycle','capacitance'} <= mapping.keys(): ds.kind='rate'
+    elif {'cycle','rate_value'} <= mapping.keys() and (
+            'capacitance' in mapping or not {'potential','time'} <= mapping.keys()): ds.kind='rate'
     elif {'current_density','capacitance'} <= mapping.keys(): ds.kind='capacitance'
     else:
         ds.kind = _electrochemical_method(ds, mapping)
@@ -273,6 +292,9 @@ def load_file(path, *, source_path=None, first_row=None):
     path=Path(path).resolve()
     if path.suffix.lower() not in SUPPORTED: raise NeedsInput(f'不支持 {path.suffix}；BIN 需要仪器专用解码器。')
     origin = {'source_path': str(source_path)} if source_path is not None else {}
+    if path.suffix.lower() == '.nda':
+        from .neware_rate import load_cycles
+        return [load_cycles(path, origin)]
     if path.suffix.lower() in ['.xlsx','.xls']:
         try: sheets=pd.read_excel(path,sheet_name=None,header=None,dtype=object,keep_default_na=False)
         except ImportError as e: raise NeedsInput('读取 XLS 需要 xlrd；可另存为 XLSX。') from e

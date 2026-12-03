@@ -22,7 +22,7 @@ from studio_engine.curve_styles import reference_colors
 from studio_engine.data_importer import DataRegionError, SUPPORTED, load_file
 from studio_engine.origin_editor import open_project
 from studio_engine.plot_inputs import (Columns, ROLES, TEMPLATES, UNITS, column_names, needs_sample_name,
-                                       prepare_curves, suggest, suggest_unit, validate_units)
+                                       prepare_curves, suggest, suggest_unit, validate_dataset_columns)
 from studio_engine.plot_manager import ChooseGraph
 from studio_engine.plot_output import render_plot
 
@@ -129,6 +129,7 @@ class StudioAPI:
                 'id': dataset_id, 'name': entry.path.name, 'path': str(source), 'sheet': entry.sheet,
                 'sample_label': entry.metadata.get('sample_label', ''), 'source_folder': source.parent.name,
                 'needs_sample': missing_name, 'mode_hint': entry.metadata.get('suggestion', ''),
+                'rate_axes': entry.metadata.get('rate_axes'),
                 'confirmed_start_row': entry.metadata.get('confirmed_start_row'),
                 'kind': entry.kind, 'points': len(entry.frame), 'columns': column_names(entry),
                 'x': cols.x, 'y': cols.y, 'x_unit': cols.x_unit, 'y_unit': cols.y_unit,
@@ -355,7 +356,7 @@ class StudioAPI:
             if x_unit not in UNITS[roles[0]] or y_unit not in UNITS[roles[1]]:
                 raise ValueError('请为 X 和 Y 列指定正确的单位。')
             columns = Columns(x, y, x_unit, y_unit)
-            validate_units(columns, self._mode)
+            validate_dataset_columns(entry, columns, self._mode)
             if sample_label is not None:
                 label = str(sample_label).strip()
                 if '\n' in label or '\r' in label:
@@ -375,8 +376,9 @@ class StudioAPI:
             cached = self._previews.get(key)
         offset = max(0, int(offset))
         limit = max(1, min(1000, int(limit)))
-        columns = list(entry.frame.columns)
-        frame = entry.frame.iloc[offset:offset + limit]
+        table = entry.display_frame
+        columns = list(table.columns)
+        frame = table.iloc[offset:offset + limit]
         rows = json.loads(frame.to_json(orient='values', date_format='iso', force_ascii=False, double_precision=15))
         if cached is None:
             series, series_error, series_count = None, None, 0
@@ -468,7 +470,7 @@ class StudioAPI:
             sheet_col += '_'
         blocks = []
         for entry in entries:
-            frame = entry.frame.copy()
+            frame = entry.display_frame.copy()
             frame.insert(0, source_col, entry.path.name)
             frame.insert(1, sheet_col, entry.sheet or '')
             blocks.append(frame)
