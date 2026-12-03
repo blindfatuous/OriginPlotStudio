@@ -95,11 +95,12 @@ class OriginController:
             if re.fullmatch(r'APSample[1-9][0-9]*', name, re.I):
                 self.execute(f'label -r {name};')
 
-    def write_sheet(self, name, columns, labels=None, units=None):
+    def write_sheet(self, name, columns, labels=None, units=None, comments=()):
         if self.op:
             w = self.op.new_sheet('w', lname=name)
             for i, col in enumerate(columns):
-                w.from_list(i, list(col), lname=(labels or [])[i] if labels else '', units=(units or [])[i] if units else '')
+                w.from_list(i, list(col), lname=labels[i] if labels else '', units=units[i] if units else '',
+                            comments=comments[i] if i < len(comments) else '')
             return w.get_book().name
         self.execute(f'newbook name:={name} sheet:=1 chkname:=0;')
         actual = self.string('page.name$')
@@ -113,6 +114,7 @@ class OriginController:
             self.execute(f'wks.col{i+1}.type={4 if i % 2 == 0 else 1};')
             if labels: self.set_string(f'wks.col{i+1}.lname$',labels[i])
             if units: self.set_string(f'wks.col{i+1}.unit$',units[i])
+            if i < len(comments): self.set_string(f'wks.col{i+1}.comment$', comments[i])
         return actual
 
     def graphs(self):

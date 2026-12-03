@@ -2,6 +2,11 @@ export type Dataset = {
   id: string
   name: string
   path: string
+  sample_label: string
+  source_folder: string
+  needs_sample: boolean
+  mode_hint: string
+  confirmed_start_row: number | null
   sheet: string
   kind: string
   points: number
@@ -18,9 +23,12 @@ export type OutputFolder = {
   files: { kind: 'project' | 'image'; name: string; size: number }[]
 }
 export type Mode = { id: string; label: string }
+export type ImportIssue = {id: string; name: string; error: string}
 export type StudioState = {
   ok: true
   mode: string
+  auto_mode: boolean
+  import_issues: ImportIssue[]
   modes: Mode[]
   rows: Dataset[]
   x_units: string[]
@@ -42,7 +50,7 @@ export type DataPreview = {
   series_error?: string | null
   series_count?: number
 }
-type Trace = { name?: string; x: number[]; y: number[] }
+type Trace = { name?: string; color: string; x: number[]; y: number[] }
 type ErrorReply = { ok: false; error: string }
 export type UpdateChannel = 'stable' | 'beta'
 export type UpdateState = {
@@ -77,14 +85,16 @@ type StudioApi = {
   update_set_auto_check(enabled: boolean): Reply<UpdateState>
   update_set_channel(channel: UpdateChannel): Reply<UpdateState>
   get_state(): Reply<StudioState>
-  import_uploads(files: { name: string; data: string }[]): Reply<StudioState>
+  import_uploads(files: { name: string; data: string; source_path?: string }[]): Reply<StudioState>
+  retry_import(id: string, firstRow: number): Reply<StudioState>
+  dismiss_import(id: string): Reply<StudioState>
   remove_items(ids: string[]): Reply<StudioState>
   clear_data(): Reply<StudioState>
   import_template(name: string, data: string): Reply<StudioState>
   choose_graph(graph: string): Reply<StudioState>
   set_mode(mode: string): Reply<StudioState>
   preview_rows(id: string, offset: number, limit: number): Reply<DataPreview>
-  set_columns(id: string, x: string, y: string, xUnit: string, yUnit: string): Reply<StudioState>
+  set_columns(id: string, x: string, y: string, xUnit: string, yUnit: string, sampleLabel: string): Reply<StudioState>
   start_plot(): Reply<StudioState>
   poll(): Reply<StudioState>
   export_rows(ids: string[]): Reply<StudioState & { csv: string }>
@@ -118,6 +128,6 @@ export const modes: Mode[] = [
   { id: 'xrd', label: 'XRD 归一化堆叠' },
 ]
 export const initialState: StudioState = {
-  ok: true, mode: '', modes, rows: [], x_units: [], y_units: [], custom_template: null, custom_graph: null,
+  ok: true, mode: '', auto_mode: true, import_issues: [], modes, rows: [], x_units: [], y_units: [], custom_template: null, custom_graph: null,
   graphs: [], busy: false, status: '等待导入数据', error: null, result: null,
 }

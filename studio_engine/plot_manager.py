@@ -101,7 +101,18 @@ class PlotManager:
         for i, p in enumerate(curves):
             columns = [p['x'], p['y']]
             labels = ['X', p['label']]
-            units = ['', '']
+            analysis = p['analysis']
+            units = []
+            comments = []
+            for axis in ('x', 'y'):
+                target = re.search(r'\(([^()]+)\)$', p[axis + '_title'])
+                units.append(target[1] if target and kind != 'custom' else '')
+                note = (f"原始列 {analysis['input_columns'][axis]} | 输入单位 {analysis['input_units'][axis]} "
+                        f"| 单位换算倍率 {analysis['unit_factors'][axis]:g}")
+                start = p['dataset'].metadata.get('confirmed_start_row')
+                if start:
+                    note += f' | 手动确认的原始起始行 {start}'
+                comments.append(note)
             if kind == 'eis':
                 labels = ['Z′', p['label'] + '  -Z″']
                 units = ['Ω', 'Ω']
@@ -113,7 +124,7 @@ class PlotManager:
                 columns.append(p['raw_y'])
                 labels.append('Raw intensity (unaltered)')
                 units.append('a.u.')
-            books.append(self.c.write_sheet(f'APData{i+1}', columns, labels, units))
+            books.append(self.c.write_sheet(f'APData{i+1}', columns, labels, units, comments))
         self.c.activate(graph, li)
         self.c.execute('layer -gu;')
         if kind == 'eis' or not self.c.op:

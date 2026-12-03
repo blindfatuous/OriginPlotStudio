@@ -21,7 +21,7 @@ WINDOW_TITLE = 'Origin 绘图工作台'
 WEB_ROOT = Path(__file__).resolve().parent / 'ui' / 'dist'
 WINDOW_HOST = Path(__file__).resolve().parent / 'native' / 'bin' / 'WindowHost.exe'
 API_METHODS = frozenset({
-    'get_state', 'import_uploads', 'remove_items', 'clear_data',
+    'get_state', 'import_uploads', 'retry_import', 'dismiss_import', 'remove_items', 'clear_data',
     'import_template', 'choose_graph', 'set_mode', 'preview_rows', 'set_columns',
     'start_plot', 'poll', 'export_rows', 'open_origin', 'open_output',
 })

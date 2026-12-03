@@ -10,7 +10,9 @@ REFERENCE_SAMPLES = ('0', '25', '50', '75', '100')
 def reference_sample(ds):
     if ds is None:
         return None
-    for name in (ds.metadata.get('sample_name', ''), ds.sheet, ds.path.stem, ds.path.parent.name):
+    explicit = ds.metadata.get('sample_name') or ds.metadata.get('sample_label')
+    names = (explicit,) if explicit else (ds.sheet, ds.source_path.stem, ds.source_path.parent.name)
+    for name in names:
         token = str(name).strip().casefold().replace('％', '%')
         if token in ('对照', '对照组', 'control'):
             return 0

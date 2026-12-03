@@ -19,9 +19,9 @@ def frequency_in_hz(ds):
     return None
 
 def process_structural(ds,params,kind):
-    label=params.get('sample') or ds.metadata.get('sample_name') or (ds.path.stem if kind=='xrd' else ds.path.parent.name)
+    label=params.get('sample') or ds.metadata.get('sample_name') or (ds.source_path.stem if kind=='xrd' else ds.source_path.parent.name)
     label=params.get('series_labels',{}).get(str(ds.path),label)
-    meta={'kind':kind,'source':str(ds.path),'source_sheet':ds.sheet,'source_sha256':ds.metadata['sha256'],'mapping':ds.mapping,'metadata':ds.metadata,'raw_points':len(ds.frame),'selected_source_rows':ds.frame.source_row.astype(int).tolist()}
+    meta={'kind':kind,'source':str(ds.source_path),'source_sheet':ds.sheet,'source_sha256':ds.metadata['sha256'],'mapping':ds.mapping,'metadata':ds.metadata,'raw_points':len(ds.frame),'selected_source_rows':ds.frame.source_row.astype(int).tolist()}
     if kind=='eis':
         x=values(ds,'z_real')*unit_factor(ds,'z_real');raw=values(ds,'z_imag')*unit_factor(ds,'z_imag')
         imag_col=ds.mapping['z_imag'].strip().replace('−','-').replace('－','-')

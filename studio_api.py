@@ -1,5 +1,6 @@
 """Thread-safe Python API for the desktop workspace."""
 from base64 import b64decode, b64encode
+from collections import Counter
 from functools import wraps
 from hashlib import sha256
 from io import BytesIO
@@ -17,9 +18,11 @@ import pandas as pd
 from PIL import Image
 
 from studio_engine.bootstrap import ROOT
-from studio_engine.data_importer import SUPPORTED, load_file
+from studio_engine.curve_styles import reference_colors
+from studio_engine.data_importer import DataRegionError, SUPPORTED, load_file
 from studio_engine.origin_editor import open_project
-from studio_engine.plot_inputs import Columns, ROLES, TEMPLATES, UNITS, column_names, prepare_curves, suggest, suggest_unit
+from studio_engine.plot_inputs import (Columns, ROLES, TEMPLATES, UNITS, column_names, needs_sample_name,
+                                       prepare_curves, suggest, suggest_unit, validate_units)
 from studio_engine.plot_manager import ChooseGraph
 from studio_engine.plot_output import render_plot
 
@@ -27,12 +30,13 @@ log = logging.getLogger(__name__)
 _UPLOAD_LIMIT = 40 * 1024 * 1024
 
 
-def _preview_trace(curve):
+def _preview_trace(curve, color):
     x, y = curve['x'], curve['y']
     if len(x) > 3000:
         indices = np.linspace(0, len(x) - 1, 3000, dtype=int)
         x, y = x[indices], y[indices]
-    return {'name': curve['label'], 'x': x.tolist(), 'y': y.tolist()}
+    rgb = (color & 255, (color >> 8) & 255, (color >> 16) & 255)
+    return {'name': curve['label'], 'x': x.tolist(), 'y': y.tolist(), 'color': '#%02x%02x%02x' % rgb}
 
 
 def bridge_action(method):
@@ -51,6 +55,7 @@ class StudioAPI:
     def __init__(self, output_root=None):
         self._lock = RLock()
         self._datasets = {}
+        self._import_issues = {}
         self._mappings = {}
         self._previews = {}
         self._mode = ''
@@ -115,17 +120,25 @@ class StudioAPI:
 
     def _state(self):
         rows = []
+        stems = Counter(path.stem.casefold() for path in {entry.path for entry in self._datasets.values()})
         for dataset_id, entry in self._datasets.items():
             cols = self._mapped(dataset_id)
-            shown_path = entry.path.name if entry.path in self._uploaded_paths else str(entry.path)
+            source = entry.source_path
+            missing_name = needs_sample_name(entry, stems[source.stem.casefold()] > 1)
             rows.append({
-                'id': dataset_id, 'name': entry.path.name, 'path': shown_path, 'sheet': entry.sheet,
+                'id': dataset_id, 'name': entry.path.name, 'path': str(source), 'sheet': entry.sheet,
+                'sample_label': entry.metadata.get('sample_label', ''), 'source_folder': source.parent.name,
+                'needs_sample': missing_name, 'mode_hint': entry.metadata.get('suggestion', ''),
+                'confirmed_start_row': entry.metadata.get('confirmed_start_row'),
                 'kind': entry.kind, 'points': len(entry.frame), 'columns': column_names(entry),
-                'x': cols.x, 'y': cols.y, 'x_unit': cols.x_unit, 'y_unit': cols.y_unit, 'ready': cols.ready,
+                'x': cols.x, 'y': cols.y, 'x_unit': cols.x_unit, 'y_unit': cols.y_unit,
+                'ready': cols.ready and not missing_name,
             })
         roles = ROLES.get(self._mode)
         return {
-            'ok': True, 'mode': self._mode,
+            'ok': True, 'mode': self._mode, 'auto_mode': not self._explicit_mode,
+            'import_issues': [{'id': key, 'name': str(source or path), 'error': error}
+                              for key, (path, source, error) in self._import_issues.items()],
             'modes': [{'id': key, 'label': label} for key, label in TEMPLATES.items()],
             'rows': rows, 'x_units': list(UNITS[roles[0]]) if roles else [],
             'y_units': list(UNITS[roles[1]]) if roles else [],
@@ -141,22 +154,34 @@ class StudioAPI:
     def poll(self):
         return self.get_state()
 
-    def _add_files(self, candidates, transfer=False):
-        previous = {entry.path for entry in self._datasets.values()}
-        new_paths = [path for path in dict.fromkeys(candidates) if path not in previous]
+    def _add_files(self, candidates, sources=None, first_row=None):
+        previous = {entry.source_path for entry in self._datasets.values()}
         loaded = {}
         failures = []
-        for path in new_paths:
+        for path in dict.fromkeys(candidates):
+            source = sources[path] if sources is not None else None
+            original = source or path
+            identified = original.parent != Path('.')
+            if identified and original in previous:
+                continue
+            existing_issue = next((key for key, (old, hint, _) in self._import_issues.items()
+                                   if old == path or (identified and (hint or old) == original)), None)
             try:
-                items = load_file(path)
+                items = load_file(path, source_path=source, first_row=first_row)
                 if not items:
                     raise ValueError('未找到可用工作表。')
                 loaded.update((uuid4().hex, entry) for entry in items)
+                previous.add(original)
+                if existing_issue:
+                    del self._import_issues[existing_issue]
+            except DataRegionError as exc:
+                self._import_issues[existing_issue or uuid4().hex] = (path, source, str(exc))
+                failures.append(f'{original.name}：{exc}')
             except Exception as exc:
                 failures.append(f'{path.name}：{exc}')
         if loaded:
             self._datasets.update(loaded)
-            if transfer:
+            if sources is not None:
                 self._uploaded_paths.update(entry.path for entry in loaded.values())
             self._auto_mode()
             self._invalidate(f'已导入 {len(loaded)} 个数据集。')
@@ -178,7 +203,7 @@ class StudioAPI:
             self._ensure_idle()
             if self._uploads is None:
                 self._uploads = tempfile.TemporaryDirectory(prefix='origin-studio-drop-')
-            candidates = []
+            sources = {}
             for item in files:
                 name = Path(str(item['name'])).name
                 if not name or Path(name).suffix.casefold() not in SUPPORTED:
@@ -189,12 +214,36 @@ class StudioAPI:
                 content = b64decode(encoded, validate=True)
                 if len(content) > _UPLOAD_LIMIT:
                     raise ValueError(f'{name} 超过 40 MB 导入上限。可将文件拖到 EXE 图标上导入。')
-                parent = Path(self._uploads.name) / sha256(content).hexdigest()[:16]
-                parent.mkdir(exist_ok=True)
-                path = (parent / name).resolve()
+                # A content digest is evidence of equal bytes, not sample identity.
+                # The optional source hint is never used for filesystem access.
+                original = Path(item.get('source_path') or name)
+                if original.name != name:
+                    raise ValueError('来源路径与所选文件名不一致。')
+                parent = Path(self._uploads.name) / uuid4().hex
+                parent.mkdir()
+                path = parent / name
                 path.write_bytes(content)
-                candidates.append(path)
-            return self._add_files(candidates, transfer=True)
+                sources[path] = original
+            return self._add_files(sources, sources=sources)
+
+    @bridge_action
+    def retry_import(self, issue_id, first_row):
+        with self._lock:
+            self._ensure_idle()
+            if type(first_row) is not int or first_row < 1:
+                raise ValueError('请输入从 1 开始的原始行号。')
+            if issue_id not in self._import_issues:
+                raise ValueError('请重新选择待处理的文件。')
+            path, source, _ = self._import_issues[issue_id]
+            return self._add_files([path], {path: source} if source is not None else None, first_row)
+
+    @bridge_action
+    def dismiss_import(self, issue_id):
+        with self._lock:
+            self._ensure_idle()
+            self._import_issues.pop(issue_id, None)
+            self._error = ''
+            return self._state()
 
     @bridge_action
     def remove_items(self, ids):
@@ -205,6 +254,8 @@ class StudioAPI:
                 for dataset_id in removed:
                     del self._datasets[dataset_id]
                 self._mappings = {key: value for key, value in self._mappings.items() if key[1] not in removed}
+                if not self._datasets:
+                    self._explicit_mode = False
                 self._auto_mode()
                 self._invalidate(f'已移除 {len(removed)} 个数据集。')
             return self._state()
@@ -215,6 +266,8 @@ class StudioAPI:
             self._ensure_idle()
             self._datasets.clear()
             self._mappings.clear()
+            self._import_issues.clear()
+            self._explicit_mode = False
             if self._uploads is not None:
                 self._uploads.cleanup()
                 self._uploads = None
@@ -265,6 +318,12 @@ class StudioAPI:
     def set_mode(self, mode):
         with self._lock:
             self._ensure_idle()
+            if mode == 'auto':
+                self._explicit_mode = False
+                self._graphs = []
+                self._auto_mode()
+                self._invalidate('已恢复按导入数据自动识别模板。')
+                return self._state()
             if mode not in TEMPLATES and not (mode == 'custom' and self._custom_template):
                 raise ValueError('请选择可用的绘图模板。')
             if self._mode != mode:
@@ -281,7 +340,7 @@ class StudioAPI:
         return entry
 
     @bridge_action
-    def set_columns(self, dataset_id, x, y, x_unit, y_unit):
+    def set_columns(self, dataset_id, x, y, x_unit, y_unit, sample_label=None):
         with self._lock:
             self._ensure_idle()
             entry = self._entry(dataset_id)
@@ -295,7 +354,14 @@ class StudioAPI:
             y_unit = y_unit or suggest_unit(entry, roles[1], y)
             if x_unit not in UNITS[roles[0]] or y_unit not in UNITS[roles[1]]:
                 raise ValueError('请为 X 和 Y 列指定正确的单位。')
-            self._mappings[self._mapping_key(dataset_id)] = Columns(x, y, x_unit, y_unit)
+            columns = Columns(x, y, x_unit, y_unit)
+            validate_units(columns, self._mode)
+            if sample_label is not None:
+                label = str(sample_label).strip()
+                if '\n' in label or '\r' in label:
+                    raise ValueError('样品名必须在一行内。')
+                entry.metadata['sample_label'] = label
+            self._mappings[self._mapping_key(dataset_id)] = columns
             self._invalidate('已更新列映射。')
             return self._state()
 
@@ -319,9 +385,10 @@ class StudioAPI:
                     curves = prepare_curves([(entry, cols)], mode)
                     series_count = len(curves)
                     first = curves[0]
-                    series = {**_preview_trace(first),
+                    traces = [_preview_trace(curve, color) for curve, color in zip(curves, reference_colors(curves))]
+                    series = {**traces[0],
                               'x_title': first['x_title'], 'y_title': first['y_title'],
-                              'traces': [_preview_trace(curve) for curve in curves[1:]]}
+                              'traces': traces[1:]}
                 except (ValueError, TypeError) as exc:
                     series_error = str(exc)
             cached = {'series': series, 'series_error': series_error, 'series_count': series_count}
@@ -334,9 +401,13 @@ class StudioAPI:
     def start_plot(self):
         with self._lock:
             self._ensure_idle()
+            if self._import_issues:
+                raise ValueError('有文件的数据区尚待确认，请先处理或选择本次不导入。')
             if not self._datasets or not self._mode:
                 raise ValueError('请先导入数据并选择绘图模板。')
             entries = [(entry, self._mapped(dataset_id)) for dataset_id, entry in self._datasets.items()]
+            if any(row['needs_sample'] for row in self._state()['rows']):
+                raise ValueError('请在数据列表填写待确认的样品名。')
             if not all(cols.ready for _, cols in entries):
                 raise ValueError('有数据集缺少 X、Y 列或单位，请先在数据列表中修改映射。')
             self._graphs = []

@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Windows.Forms;
+using System.Web.Script.Serialization;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -57,6 +59,7 @@ internal sealed class WorkbenchWindow : Form
             core.Settings.IsPasswordAutosaveEnabled = false;
             core.Settings.IsGeneralAutofillEnabled = false;
             core.NavigationStarting += (source, e) => e.Cancel = e.Uri != page.AbsoluteUri;
+            core.WebMessageReceived += FileSourcesRequested;
             core.NewWindowRequested += (source, e) => e.Handled = true;
             core.NavigationCompleted += (source, e) =>
             {
@@ -82,6 +85,32 @@ internal sealed class WorkbenchWindow : Form
         {
             StartFailed("无法初始化 WebView2 窗口。" + Environment.NewLine + error.Message);
         }
+    }
+
+    private void FileSourcesRequested(object sender, CoreWebView2WebMessageReceivedEventArgs args)
+    {
+        if (args.Source != page.AbsoluteUri || !args.WebMessageAsJson.StartsWith("\"file-sources/", StringComparison.Ordinal))
+            return;
+        string request = args.TryGetWebMessageAsString();
+        const string prefix = "file-sources/";
+        Guid id;
+        if (request == null || !request.StartsWith(prefix, StringComparison.Ordinal) ||
+            !Guid.TryParse(request.Substring(prefix.Length), out id))
+            return;
+        var paths = new List<string>();
+        try
+        {
+            foreach (object item in args.AdditionalObjects)
+            {
+                var file = item as CoreWebView2File;
+                var info = item as FileInfo;
+                paths.Add(file != null ? file.Path : info != null ? info.FullName : null);
+            }
+        }
+        catch (NotImplementedException) { paths.Clear(); }
+        catch (System.Runtime.InteropServices.COMException) { paths.Clear(); }
+        var reply = new JavaScriptSerializer().Serialize(new { request, paths });
+        view.CoreWebView2.PostWebMessageAsJson(reply);
     }
 
     private void StartFailed(string reason)

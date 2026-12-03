@@ -3,7 +3,7 @@ import re
 
 import numpy as np
 
-from .data_importer import NeedsInput
+from .data_importer import NeedsInput, grouping_values
 from .electrochem_analysis import turning_points
 
 
@@ -11,7 +11,7 @@ def _cycle_blocks(ds):
     col = ds.mapping.get('cycle')
     if not col:
         return [(0, len(ds.frame))]
-    ids = ds.frame[col]
+    ids = grouping_values(ds, 'cycle')
     if ids.isna().any():
         raise NeedsInput(f'{ds.path.name} 的循环编号含空值。')
     cuts = np.flatnonzero(ids.to_numpy()[1:] != ids.to_numpy()[:-1]) + 1

@@ -197,6 +197,12 @@ select { width: 100%; min-width: 0; font-size: 13px; min-height: 37px; border-ra
 .update-switch span { width: 16px; height: 16px; border-radius: 50%; background: white; }
 .update-switch[aria-checked="true"] span { justify-self: end; }
 .update-switch:disabled { opacity: .5; }
+.sample-name { grid-column: 1 / -1; }
+.import-issue { padding: 12px 18px; border-bottom: 1px solid var(--border); }
+.import-issue strong { overflow-wrap: anywhere; }
+.import-issue p { margin: 4px 0 8px; font-size: 13px; }
+.import-issue form, .import-issue label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.import-issue input { width: 6.5em; }
 @media (max-width: 960px) {
   .sidebar { width: 176px; }
   .content { padding-inline: 20px; }

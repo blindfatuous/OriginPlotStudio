@@ -2,10 +2,10 @@
 from dataclasses import dataclass, replace
 
 import numpy as np
-import pandas as pd
 
-from .data_importer import NeedsInput, split_series, unit_factor
+from .data_importer import NeedsInput, numeric_series, split_series, unit_factor
 from .structural_analysis import process_structural
+from .units import SCALE, UNITS, declared_unit, input_unit
 
 
 TEMPLATES = {
@@ -19,17 +19,6 @@ ROLES = {
     'eis': ('z_real', 'z_imag'), 'xrd': ('two_theta', 'intensity'),
     'custom': ('x', 'y'),
 }
-UNITS = {
-    'potential': ('V', 'mV'), 'current': ('A', 'mA', 'µA', 'A/g', 'mA/g'),
-    'time': ('s', 'ms', 'min'), 'current_density': ('A/g', 'mA/g'),
-    'capacitance': ('F/g',), 'cycle': ('圈数',), 'two_theta': ('deg', 'rad'),
-    'intensity': ('原始强度',), 'z_real': ('Ohm', 'kOhm', 'mOhm'),
-    'z_imag': tuple(f'{sign} / {u}' for sign in ('Im(Z)', '-Im(Z)') for u in ('Ohm', 'kOhm', 'mOhm')),
-    'x': ('原始数值',), 'y': ('原始数值',),
-}
-SCALE = {'V':1, 'mV':.001, 'A':1, 'mA':.001, 'µA':1e-6, 'A/g':1, 'mA/g':.001,
-         's':1, 'ms':.001, 'min':60, 'F/g':1, 'deg':1, 'rad':180/np.pi,
-         'Ohm':1, 'kOhm':1000, 'mOhm':.001, '圈数':1, '原始强度':1, '原始数值':1}
 
 
 @dataclass(frozen=True)
@@ -68,6 +57,9 @@ def suggest_unit(ds, role, col):
         return next((f'{sign} / {u}' for u in UNITS['z_real'] if SCALE[u] == scale), '')
     if detected_role == 'current_density':
         choices = UNITS['current_density']
+    declared = declared_unit(col)
+    if declared in choices:
+        return declared
     return next((u for u in choices if SCALE[u] == scale), '')
 
 
@@ -84,7 +76,7 @@ def suggest(ds, kind):
 
 
 def _numeric(ds, col):
-    data = pd.to_numeric(ds.frame[col], errors='coerce').to_numpy(dtype=float)
+    data = numeric_series(ds.frame[col]).to_numpy(dtype=float)
     bad = np.flatnonzero(~np.isfinite(data))
     if len(bad):
         row = ds.frame['source_row'].iloc[bad[0]]
@@ -94,22 +86,45 @@ def _numeric(ds, col):
     return data
 
 
+def validate_units(cols, kind):
+    for col, role, selected in zip((cols.x, cols.y), ROLES[kind], (cols.x_unit, cols.y_unit)):
+        if selected not in UNITS[role]:
+            raise NeedsInput(f'「{col}」的单位与模板不匹配。')
+        if role in ('x', 'y', 'cycle', 'intensity'):
+            continue
+        declared = declared_unit(col)
+        if declared and declared != input_unit(role, selected):
+            raise NeedsInput(f'「{col}」标注 {declared}，不能按 {input_unit(role, selected)} 绘图。请核对数据列和原始单位。')
+
+
+def needs_sample_name(ds, duplicate=False):
+    generic = ds.source_path.stem.casefold() == 'eis'
+    return bool((generic or duplicate) and not (ds.metadata.get('sample_label') or ds.source_path.parent.name
+                                                or ds.mapping.get('sample') or ds.sheet))
+
+
 def prepare_curves(entries, kind):
     curves = []
     stems = {}
     for ds, _ in entries:
-        stems.setdefault(ds.path.stem, set()).add(ds.path)
+        stems.setdefault(ds.source_path.stem.casefold(), set()).add(ds.path)
     for data, cols in entries:
         if not cols.ready:
             raise NeedsInput(f'请选择 {data.path.name} 的 X、Y 列和单位。')
         xrole, yrole = ROLES[kind]
-        if cols.x_unit not in UNITS[xrole] or cols.y_unit not in UNITS[yrole]:
-            raise NeedsInput(f'{data.path.name} 的单位和模板不匹配。')
+        validate_units(cols, kind)
+        source = data.source_path
+        duplicate = len(stems[source.stem.casefold()]) > 1
+        if needs_sample_name(data, duplicate):
+            raise NeedsInput(f'无法确定 {source.name} 的样品，请在数据列表填写样品名。')
         for ds in split_series(data):
-            label = ds.path.stem
-            if len(stems[label]) > 1:
-                label = (ds.path.parent.name if kind == 'eis' and label.casefold() == 'eis'
-                         else f'{ds.path.parent.name} / {label}')
+            label = source.stem
+            if ds.metadata.get('sample_label'):
+                label = ds.metadata['sample_label']
+            elif source.parent.name and kind == 'eis' and label.casefold() == 'eis':
+                label = source.parent.name
+            elif source.parent.name and duplicate:
+                label = f'{source.parent.name} / {label}'
             if ds.sheet:
                 label += ' / ' + ds.sheet
             if ds.metadata.get('series_keys'):
@@ -148,9 +163,18 @@ def prepare_curves(entries, kind):
                     rows = ds.frame['source_row'].to_numpy()[section]
                     curve.update(x=x[section], y=y[section], analysis={
                         'selection':'last_complete', 'start_source_row':int(rows[0]), 'end_source_row':int(rows[-1])})
+            curve['analysis']['input_units'] = {'x': cols.x_unit, 'y': cols.y_unit}
+            curve['analysis']['input_columns'] = {'x': cols.x, 'y': cols.y}
+            curve['analysis']['unit_factors'] = {'x': SCALE[input_unit(xrole, cols.x_unit)],
+                                                 'y': SCALE[input_unit(yrole, cols.y_unit)]}
             curves.append(curve)
     if not curves:
         raise ValueError('请先导入数据。')
+    labels = set()
+    for curve in curves:
+        if curve['label'] in labels:
+            raise NeedsInput(f'多条曲线使用了相同图例「{curve["label"]}」，请在设置中区分样品名。')
+        labels.add(curve['label'])
     if len({c['y_title'] for c in curves}) > 1 and kind == 'cv':
         raise ValueError('电流和电流密度的单位不同，请分开绘图。')
     if kind == 'xrd':

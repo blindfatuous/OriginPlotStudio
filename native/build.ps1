@@ -66,7 +66,7 @@ try {
     $winforms = Join-Path $bin 'Microsoft.Web.WebView2.WinForms.dll'
     & $compiler '/nologo' '/target:winexe' '/platform:x64' '/optimize+' '/codepage:65001' `
         "/out:$hostPath" "/win32icon:$asset" '/reference:System.Drawing.dll' '/reference:System.Windows.Forms.dll' `
-        "/reference:$core" "/reference:$winforms" $source
+        '/reference:System.Web.Extensions.dll' "/reference:$core" "/reference:$winforms" $source
     if ($LASTEXITCODE -ne 0) {
         throw "WindowHost compilation failed (csc exit code $LASTEXITCODE)."
     }
