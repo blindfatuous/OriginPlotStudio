@@ -2,6 +2,7 @@
 from . import bootstrap
 from pathlib import Path
 import shutil, hashlib, json, logging, math, re
+from time import monotonic, sleep
 
 def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -14,26 +15,41 @@ def ltquote(value):
 
 class OriginController:
     def __init__(self, visible=False):
-        import pythoncom, win32com.client
+        import pythoncom, pywintypes, win32com.client
+
         pythoncom.CoInitialize()
-        try:
-            self.app = win32com.client.DispatchEx('Origin.Application')
-        except Exception as e:
-            pythoncom.CoUninitialize()
-            raise RuntimeError('无法连接本机 Origin。请先单独打开已安装的 Origin，完成启动对话框后重试绘图。\n'+str(e)) from e
-        self.app._FlagAsMethod('Execute','Load','Save','Exit','NewProject','PutWorksheet','GetWorksheet','FindWorksheet')
-        self.app.Visible = int(visible)
-        self.version = float(self.app.LTVar('@V'))
-        self.backend = 'COM/LabTalk (Origin 2017 compatibility)'
-        self.op = None
-        # originpro external interface is officially available from Origin 2021.
-        if self.version >= 9.8:
-            self.app.Exit()
-            import originpro as op
-            self.op = op
-            op.set_show(visible)
-            self.backend = 'originpro'
+        self.app = self.op = None
         self.closed = False
+        try:
+            started = monotonic()
+            try:
+                self.app = win32com.client.DispatchEx('Origin.Application')
+            except pywintypes.com_error as exc:
+                if exc.hresult != -2146959355 or monotonic() - started > 10:
+                    raise
+                # A just-closed Origin server can still be releasing registration.
+                sleep(0.8)
+                self.app = win32com.client.DispatchEx('Origin.Application')
+            self.app._FlagAsMethod('Execute','Load','Save','Exit','NewProject','PutWorksheet','GetWorksheet','FindWorksheet')
+            self.app.Visible = int(visible)
+            self.version = float(self.app.LTVar('@V'))
+            self.backend = 'COM/LabTalk (Origin 2017 compatibility)'
+            if self.version >= 9.8:
+                self.app.Exit()
+                self.app = None
+                import originpro as op
+                self.op = op
+                op.set_show(visible)
+                self.backend = 'originpro'
+            else:
+                # X-Functions can be called after Origin C startup compiles.
+                self.execute('sec -poc 3;')
+        except Exception as exc:
+            try:
+                self.close()
+            except Exception:
+                logging.warning('Origin cleanup failed after startup error', exc_info=True)
+            raise RuntimeError('无法连接本机 Origin。请先单独打开已安装的 Origin，完成启动对话框后重试绘图。\n' + str(exc)) from exc
 
     def execute(self, code):
         logging.info('LabTalk: %s', code)
@@ -135,17 +151,34 @@ class OriginController:
             self.app.NewProject()
 
     def close(self):
-        if self.closed: return
-        if self.op: self.op.exit()
-        else:
-            self.app.IsModified = False
-            self.app.Exit()
-        self.closed = True
+        if self.closed:
+            return
         import pythoncom
-        pythoncom.CoUninitialize()
+
+        try:
+            if self.op:
+                self.op.exit()
+            elif self.app:
+                self.app.IsModified = False
+                self.app.Exit()
+        finally:
+            self.app = self.op = None
+            self.closed = True
+            pythoncom.CoUninitialize()
 
     def __enter__(self): return self
-    def __exit__(self, *args): self.close()
+    def __exit__(self, exc_type, exc, trace):
+        if exc_type is not None:
+            try:
+                self.release_project()
+            except Exception:
+                logging.warning('Origin could not release the working project', exc_info=True)
+        try:
+            self.close()
+        except Exception:
+            if exc_type is None:
+                raise
+            logging.warning('Origin could not exit after a plotting error', exc_info=True)
 
 def detect_environment():
     import sys, importlib.util, winreg

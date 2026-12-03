@@ -1,9 +1,10 @@
 """Column selection and preparation for drawing measured data in Origin templates."""
 from dataclasses import dataclass, replace
+import re
 
 import numpy as np
 
-from .data_importer import NeedsInput, numeric_series, split_series, unit_factor
+from .data_importer import ROLE_PATTERNS, NeedsInput, numeric_series, split_series, unit_factor
 from .structural_analysis import process_structural
 from .units import CAPACITANCE, SCALE, UNITS, declared_unit, input_unit
 
@@ -41,6 +42,8 @@ def suggest_unit(ds, role, col):
     if not col:
         return ''
     choices = UNITS[role]
+    if role == 'cycle' and re.search(ROLE_PATTERNS['time'], col, re.I):
+        return ''
     if role in ('intensity', 'cycle', 'x', 'y'):
         return choices[0]
     detected_role = 'current_density' if role == 'current' and col == ds.mapping.get('current_density') else role
@@ -90,9 +93,11 @@ def validate_units(cols, kind):
     for col, role, selected in zip((cols.x, cols.y), ROLES[kind], (cols.x_unit, cols.y_unit)):
         if selected not in UNITS[role]:
             raise NeedsInput(f'「{col}」的单位与模板不匹配。')
-        if role in ('x', 'y', 'cycle', 'intensity'):
+        if role in ('x', 'y', 'intensity'):
             continue
         declared = declared_unit(col)
+        if role == 'cycle' and re.search(ROLE_PATTERNS['time'], col, re.I):
+            raise NeedsInput(f'「{col}」是时间列，请选择实际循环序号。')
         if declared and declared != input_unit(role, selected):
             raise NeedsInput(f'「{col}」标注 {declared}，不能按 {input_unit(role, selected)} 绘图。请核对数据列和原始单位。')
         if role == 'rate_value':
@@ -122,7 +127,7 @@ def prepare_curves(entries, kind):
     curves = []
     stems = {}
     for ds, _ in entries:
-        stems.setdefault(ds.source_path.stem.casefold(), set()).add(ds.path)
+        stems.setdefault(ds.source_path.stem.casefold(), set()).add((ds.path, ds.metadata.get('exchange_id', '')))
     for data, cols in entries:
         if not cols.ready:
             raise NeedsInput(f'请选择 {data.path.name} 的 X、Y 列和单位。')

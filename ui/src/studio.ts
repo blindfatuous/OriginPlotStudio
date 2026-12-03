@@ -10,6 +10,10 @@ export type Dataset = {
   confirmed_start_row: number | null
   sheet: string
   kind: string
+  mode: string
+  compatible: number
+  x_units: string[]
+  y_units: string[]
   points: number
   columns: string[]
   x: string
@@ -18,7 +22,21 @@ export type Dataset = {
   y_unit: string
   ready: boolean
 }
-export type PlotResult = { preview: string; project: string; image: string }
+export type SavedPlot = {
+  id: string; project: string; image: string; time: string; mode: string
+  template: string; graph: string; inputs: string[]
+}
+export type PlotResult = SavedPlot & { preview: string }
+export type PlotTask = {
+  id: string; stage: string; groups: number; group: number; published: number
+  elapsed: number; stage_seconds: number; mode?: string; cancel_requested: boolean
+  outcome: 'running' | 'success' | 'failed' | 'choose_graph' | 'cancelled'
+}
+export type PlotPlan = {
+  ok: true; revision: number; template: string; graph: string; graphs: string[]
+  groups: { mode: string; name: string; count: number; labels: string[]; axes: [string, string] }[]
+  unresolved: string[]
+}
 export type OutputFolder = {
   path: string
   files: { kind: 'project' | 'image'; name: string; size: number }[]
@@ -37,6 +55,11 @@ export type StudioState = {
   custom_template: string | null
   custom_graph: string | null
   graphs: string[]
+  use_custom_template: boolean
+  can_undo_mapping: boolean
+  task: PlotTask | null
+  recent: SavedPlot[]
+  result_current: boolean
   busy: boolean
   status: string
   error: string | null
@@ -51,7 +74,7 @@ export type DataPreview = {
   series_error?: string | null
   series_count?: number
 }
-type Trace = { name?: string; color: string; x: number[]; y: number[] }
+type Trace = { name?: string; color: string; total: number; x: number[]; y: number[] }
 type ErrorReply = { ok: false; error: string }
 export type UpdateChannel = 'stable' | 'beta'
 export type UpdateState = {
@@ -75,6 +98,10 @@ export type UpdateState = {
   can_download: boolean
   can_cancel: boolean
   can_install: boolean
+  can_reveal: boolean
+  install_reason: string
+  package_path?: string
+  package_opened?: boolean
 }
 type Reply<T> = Promise<T | ErrorReply>
 type StudioApi = {
@@ -83,6 +110,7 @@ type StudioApi = {
   update_download(): Reply<UpdateState>
   update_cancel(): Reply<UpdateState>
   update_install(): Reply<UpdateState>
+  update_package(reveal: boolean): Reply<UpdateState>
   update_set_auto_check(enabled: boolean): Reply<UpdateState>
   update_set_channel(channel: UpdateChannel): Reply<UpdateState>
   get_state(): Reply<StudioState>
@@ -94,9 +122,15 @@ type StudioApi = {
   import_template(name: string, data: string): Reply<StudioState>
   choose_graph(graph: string): Reply<StudioState>
   set_mode(mode: string): Reply<StudioState>
-  preview_rows(id: string, offset: number, limit: number): Reply<DataPreview>
-  set_columns(id: string, x: string, y: string, xUnit: string, yUnit: string, sampleLabel: string): Reply<StudioState>
-  start_plot(): Reply<StudioState>
+  set_row_mode(id: string, mode: string): Reply<StudioState>
+  set_template_source(useCustom: boolean): Reply<StudioState>
+  preview_rows(id: string, offset: number, limit: number, viewport?: [number, number] | null): Reply<DataPreview>
+  set_columns(id: string, x: string, y: string, xUnit: string, yUnit: string, sampleLabel: string, applyMatching: boolean): Reply<StudioState>
+  undo_columns(): Reply<StudioState>
+  plot_plan(ids: string[]): Reply<PlotPlan>
+  start_plot(ids: string[], revision: number): Reply<StudioState>
+  cancel_plot(taskId: string): Reply<StudioState>
+  select_result(id: string): Reply<StudioState>
   poll(): Reply<StudioState>
   export_rows(ids: string[]): Reply<StudioState & { csv: string }>
   open_origin(): Reply<StudioState>
@@ -111,8 +145,9 @@ const desktopClient = desktopSession ? new Proxy({} as StudioApi, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Studio-Session': desktopSession },
       body: JSON.stringify(args),
+      signal: method === 'poll' || method === 'get_state' ? AbortSignal.timeout(7000) : undefined,
     })
-    if (!response.ok) throw new Error('桌面服务未响应，请重新启动绘图工作台。')
+    if (!response.ok) throw new Error('暂时无法读取工作台状态。')
     return response.json()
   },
 }) : undefined
@@ -130,5 +165,5 @@ export const modes: Mode[] = [
 ]
 export const initialState: StudioState = {
   ok: true, mode: '', auto_mode: true, import_issues: [], modes, rows: [], x_units: [], y_units: [], custom_template: null, custom_graph: null,
-  graphs: [], busy: false, status: '等待导入数据', error: null, result: null,
+  graphs: [], use_custom_template: false, can_undo_mapping: false, task: null, recent: [], result_current: false, busy: false, status: '等待导入数据', error: null, result: null,
 }

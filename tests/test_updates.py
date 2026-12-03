@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic, sleep
 from unittest import TestCase
+from unittest.mock import patch
 from urllib.error import URLError
 from urllib.parse import quote
 import json
@@ -177,6 +178,18 @@ class UpdateManagerTest(TestCase):
         self.assertEqual(state['phase'], 'downloaded')
         self.assertFalse(state['can_install'])
         self.assertTrue(state['install_reason'])
+        self.assertTrue(state['can_reveal'])
+        package = Path(manager.verified_package()['package_path'])
+        with patch('studio_engine.origin_editor.open_folder') as open_folder:
+            self.assertTrue(manager.verified_package(True)['package_opened'])
+            open_folder.assert_called_once_with(package.parent)
+            content = package.read_bytes()
+            package.write_bytes(b'X' + content[1:])
+            damaged = manager.verified_package(True)
+            self.assertEqual(damaged['phase'], 'error')
+            self.assertNotIn('package_path', damaged)
+            self.assertTrue(damaged['can_download'])
+            open_folder.assert_called_once()
 
     def test_staged_installer_is_reverified_before_execution(self):
         content = self.github.release('1.1.0')

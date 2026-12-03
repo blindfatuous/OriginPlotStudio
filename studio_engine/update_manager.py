@@ -124,7 +124,8 @@ class UpdateManager:
                 'can_download': not active and newer and self._staged is None,
                 'can_cancel': checking_or_downloading and not self._cancel.is_set(),
                 'can_install': not active and newer and self._staged is not None and self._install is not None,
-                'install_reason': '此副本支持检查和下载更新。请先使用 Windows 安装程序安装工作台，之后即可在应用内安装。'
+                'can_reveal': not active and newer and self._staged is not None,
+                'install_reason': '此工作台以便携方式运行。下载后可打开已校验的安装包位置并手动安装。'
                                   if self._install is None else '',
             }
 
@@ -203,6 +204,29 @@ class UpdateManager:
             if not self.get_state()['can_install']:
                 return self.get_state()
             return self._start('installing', self._launch_installer)
+
+    def verified_package(self, reveal=False):
+        with self._lock:
+            if not self.get_state()['can_reveal']:
+                raise ValueError('请先下载并校验更新包。')
+            path = self._staged
+            try:
+                matches = self._matches_file(path, self._release)
+            except OSError:
+                matches = False
+            if not matches:
+                self._staged, self._bytes = None, 0
+                self._set_phase('error', error='安装包已移动或校验失败，请重新下载。')
+                return self.get_state()
+            opened = False
+            if reveal:
+                try:
+                    from .origin_editor import open_folder
+                    open_folder(path.parent)
+                    opened = True
+                except OSError:
+                    log.info('Could not open verified installer folder', exc_info=True)
+            return {**self.get_state(), 'package_path': str(path), 'package_opened': opened}
 
     def report_install(self, outcome, message=''):
         if outcome not in {'installed', 'install_error'}:

@@ -3,7 +3,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import {
   Activity, ArrowDown, ArrowDownUp, ArrowUp, ChartNoAxesCombined, Check, ChevronDown, ChevronLeft,
   ChevronRight, CircleAlert, Copy, Database, Download, ExternalLink, FileSpreadsheet, FolderOpen,
-  Image, LoaderCircle, Moon, PanelLeft, Search, Settings, SlidersHorizontal, Sun, Trash2, Upload, X, ZoomIn,
+  Image, LoaderCircle, Moon, PanelLeft, Search, Settings, SlidersHorizontal, Sun, Trash2, Undo2, Upload, X, ZoomIn,
 } from 'lucide-react'
 import { Toaster, toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -14,6 +14,7 @@ import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, C
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { api, initialState, type DataPreview, type Dataset, type ImportIssue, type OutputFolder, type StudioState } from './studio'
 import { fileSources } from './fileSources'
+import { PlotPlanDialog } from './components/PlotPlanDialog'
 import { SoftwareUpdates, useSoftwareUpdates } from './components/SoftwareUpdates'
 
 const PlotPreview = lazy(() => import('./components/PlotPreview'))
@@ -55,7 +56,9 @@ export function App() {
   const [page, setPage] = useState(0)
   const [selected, setSelected] = useState<string[]>([])
   const [details, setDetails] = useState<string | null>(null)
-  const [mapping, setMapping] = useState<Dataset | null>(null)
+  const [mappingId, setMapping] = useState<string | null>(null)
+  const [plotRows, setPlotRows] = useState<Dataset[] | null>(null)
+  const [reconnecting, setReconnecting] = useState(false)
   const [showImage, setShowImage] = useState(false)
   const [outputFolder, setOutputFolder] = useState<OutputFolder | null>(null)
   const [loading, setLoading] = useState(false)
@@ -67,8 +70,6 @@ export function App() {
   const outputPath = useRef<HTMLInputElement>(null)
   const reduce = useReducedMotion()
   const busy = loading || state.busy
-  const canDraw = !busy && !!state.mode && state.rows.length > 0 &&
-    state.rows.every(row => row.ready) && state.import_issues.length === 0
 
   useEffect(() => {
     const status = updates.state
@@ -113,7 +114,6 @@ export function App() {
   }, [ingestState])
 
   const chooseFiles = useCallback(() => filesPicker.current?.click(), [])
-  const draw = useCallback(() => run(() => api()?.start_plot()), [run])
 
   function showOutput() {
     void run(async () => {
@@ -142,57 +142,58 @@ export function App() {
   }
 
   useEffect(() => {
-    const refresh = () => api()?.get_state().then(ingestState).catch(error => setFeedback(String(error)))
-    refresh()
+    const client = api()
+    if (!client) return
+    let closed = false
+    let timer: ReturnType<typeof setTimeout>
+    async function refresh() {
+      try {
+        const reply = await client!.get_state()
+        if (!closed) {
+          ingestState(reply)
+          setReconnecting(false)
+        }
+      } catch {
+        if (!closed) {
+          setReconnecting(true)
+          timer = setTimeout(refresh, 1400)
+        }
+      }
+    }
+    void refresh()
+    return () => { closed = true; clearTimeout(timer) }
   }, [ingestState])
 
   useEffect(() => {
-    if (!state.busy) return
+    if (!state.busy || !state.task?.id) return
     let closed = false
     let timer: ReturnType<typeof setTimeout>
     async function poll() {
       try {
         const reply = await api()?.poll()
         if (closed || !reply) return
-        ingestState(reply)
-        if (reply.ok && reply.busy) timer = setTimeout(poll, 450)
-        else if (reply.ok && reply.result) {
-          toast.success('绘图完成')
+        const loaded = ingestState(reply)
+        setReconnecting(false)
+        if (loaded.busy) timer = setTimeout(poll, 500)
+        else if (loaded.task?.outcome === 'success' && loaded.result?.preview) {
+          toast.success(loaded.status)
           setShowImage(true)
         }
-      } catch (error) {
+      } catch {
         if (!closed) {
-          setFeedback(String(error))
-          setState(previous => ({...previous,busy:false}))
+          setReconnecting(true)
+          timer = setTimeout(poll, 1400)
         }
       }
     }
     timer = setTimeout(poll, 350)
     return () => { closed = true; clearTimeout(timer) }
-  }, [state.busy, ingestState])
+  }, [state.busy, state.task?.id, ingestState])
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark)
     localStorage.setItem('origin-theme', dark ? 'dark' : 'light')
   }, [dark])
-  useEffect(() => {
-    const keys = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey)) return
-      if (event.key.toLowerCase() === 'k') {
-        event.preventDefault()
-        setPalette(v => !v)
-      } else if (event.key.toLowerCase() === 'o' && !busy) {
-        event.preventDefault()
-        void chooseFiles()
-      } else if (event.key === 'Enter' && canDraw) {
-        event.preventDefault()
-        void draw()
-      }
-    }
-    window.addEventListener('keydown', keys)
-    return () => window.removeEventListener('keydown', keys)
-  }, [chooseFiles, draw, busy, canDraw])
-
   function importFiles(files: File[]) {
     if (busy || !files.length) return
     void run(async () => {
@@ -251,15 +252,46 @@ export function App() {
 
   const displayed = useMemo(() => {
     const query = filter.trim().toLowerCase()
-    return state.rows.filter(row => [row.name,row.path,row.sheet,row.sample_label,kindNames[row.kind]].join(' ').toLowerCase().includes(query))
+    return state.rows.filter(row => [row.name,row.path,row.sheet,row.sample_label,kindNames[row.mode] || kindNames[row.kind] || '待确认类型'].join(' ').toLowerCase().includes(query))
       .sort((a,b) => {
-        const first = a[sort.key], second = b[sort.key]
+        const first = sort.key === 'kind' ? a.mode || a.kind : a[sort.key]
+        const second = sort.key === 'kind' ? b.mode || b.kind : b[sort.key]
         const order = typeof first === 'number' && typeof second === 'number' ? first-second
           : String(first).localeCompare(String(second),'zh-CN',{numeric:true})
         return sort.ascending ? order : -order
       })
   }, [filter, sort, state.rows])
-  const validSelected = selected.filter(id => state.rows.some(row => row.id === id))
+  const datasetIds = new Set(state.rows.map(row => row.id))
+  const validSelected = selected.filter(id => datasetIds.has(id))
+  const included = new Set(validSelected.length ? validSelected : displayed.map(row => row.id))
+  // Table sort and pagination are views. Plot order starts with import order and is editable in the plan.
+  const drawRows = state.rows.filter(row => included.has(row.id))
+  const canDraw = !busy && drawRows.length > 0 && (!state.import_issues.length || !!validSelected.length)
+  const drawLabel = validSelected.length ? '绘制所选 ' + drawRows.length + ' 项'
+    : filter.trim() ? '绘制筛选的 ' + drawRows.length + ' 项' : '绘制全部 ' + drawRows.length + ' 项'
+  const draw = () => setPlotRows(drawRows)
+  const mapping = state.rows.find(row => row.id === mappingId)
+  const modeNames = Object.fromEntries(state.modes.map(mode => [mode.id, mode.label]))
+  modeNames.custom = '原始 XY'
+  useEffect(() => {
+    const keys = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey)) return
+      if (event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setPalette(v => !v)
+      } else if (event.key.toLowerCase() === 'o' && !busy) {
+        event.preventDefault()
+        void chooseFiles()
+      } else if (event.key === 'Enter' && canDraw && !plotRows && !mappingId && !details) {
+        event.preventDefault()
+        setPlotRows(drawRows)
+      }
+    }
+    window.addEventListener('keydown', keys)
+    return () => window.removeEventListener('keydown', keys)
+  }, [chooseFiles, drawRows, busy, canDraw, plotRows, mappingId, details])
+
+
   const totalPages = Math.max(1,Math.ceil(displayed.length/PAGE_SIZE))
   const currentPage = Math.min(page,totalPages-1)
   const visible = displayed.slice(currentPage*PAGE_SIZE,(currentPage+1)*PAGE_SIZE)
@@ -338,21 +370,27 @@ export function App() {
               </button>
             </Card>
             <Card className="template-card">
-              <div className="card-heading"><span className="tile-icon"><ChartNoAxesCombined size={18}/></span><div><h2>绘图模板</h2><p>使用内置模式或现有 Origin 工程</p></div></div>
-              <label className="sr-only" htmlFor="template-mode">绘图模式</label>
+              <div className="card-heading"><span className="tile-icon"><ChartNoAxesCombined size={18}/></span><div><h2>绘图模板</h2><p>选择数据处理方式和外观模板</p></div></div>
+              <label className="sr-only" htmlFor="template-mode">数据处理方式</label>
               <div className="select-shell">
                 <select id="template-mode" value={state.auto_mode ? 'auto' : state.mode} disabled={busy} onChange={e => void setMode(e.target.value)}>
                   <option value="auto">自动识别{state.auto_mode && state.mode ? ' · '+state.modes.find(m=>m.id===state.mode)?.label : ''}</option>
                   {state.modes.filter(mode => mode.id !== 'custom').map(mode => <option key={mode.id} value={mode.id}>{mode.label}</option>)}
-                  {state.custom_template && <option value="custom">自选工程 · {basename(state.custom_template)}</option>}
+                  {state.custom_template && <option value="custom">原始 XY</option>}
                 </select><ChevronDown size={14}/>
               </div>
               <p className="mode-help">{state.mode==='rate' && state.rows.length===1 && state.rows[0].rate_axes
-                ? state.rows[0].mode_hint : modeHelp[state.mode] || modeHint || (state.rows.length ? '本批数据未匹配到同一模板，请确认实验类型。' : '导入后可识别数据类型，也可手动指定模板。')}</p>
-              {state.graphs.length>0 && <label className="graph-select">图页<select value={state.custom_graph || ''} disabled={busy} onChange={e => void run(() => api()?.choose_graph(e.target.value))}><option value="" disabled>请选择图页</option>{state.graphs.map(graph => <option key={graph}>{graph}</option>)}</select></label>}
+                ? state.rows[0].mode_hint : modeHelp[state.mode] || modeHint || (state.rows.length ? '按识别出的实验类型分组绘图。请在数据列表确认待定类型。' : '导入后可识别数据类型，也可手动指定模板。')}</p>
+              {state.custom_template && <label className="graph-select">外观模板
+                <select aria-label="外观模板" value={state.use_custom_template ? 'custom' : 'builtin'} disabled={busy}
+                  onChange={e => void run(() => api()?.set_template_source(e.target.value === 'custom'))}>
+                  <option value="builtin">内置模板</option><option value="custom">{basename(state.custom_template)}</option>
+                </select>
+              </label>}
               <div className="template-actions">
                 <Button variant="outline" onClick={() => templatePicker.current?.click()} disabled={busy}><FolderOpen size={16}/>浏览工程</Button>
-                <Button disabled={!canDraw} onClick={() => void draw()}>{state.busy ? <LoaderCircle className="animate-spin" size={16}/>:<Activity size={16}/>}按模板绘图</Button>
+                <Button disabled={!canDraw} onClick={draw}>{state.busy ? <LoaderCircle className="animate-spin" size={16}/>:<Activity size={16}/>}
+                  {drawRows.length ? drawLabel : '按模板绘图'}</Button>
               </div>
             </Card>
           </div>}
@@ -360,9 +398,11 @@ export function App() {
             {state.import_issues.map(issue => <ImportIssueRow key={issue.id} issue={issue} busy={busy}
               retry={row => void run(() => api()?.retry_import(issue.id,row))}
               dismiss={() => void run(() => api()?.dismiss_import(issue.id))}/>)}
-            <div className="table-bar"><div><h2>数据列表</h2><p>{state.rows.length ? '绘图及导出基于当前导入的数据。' : '导入文件后可检查数据列和绘图设置。'}</p></div>
+            <div className="table-bar"><div><h2>数据列表</h2><p>{state.rows.length ? validSelected.length ? '绘图和导出使用所选项（含其他页）。' : '绘图和导出使用当前筛选范围。' : '导入文件后可检查数据列和绘图设置。'}</p></div>
               <div className="table-actions">
                 <div className="filter-box"><Search size={15}/><Input value={filter} onChange={event=>{setFilter(event.target.value);setPage(0)}} aria-label="筛选数据" placeholder="筛选数据" disabled={!state.rows.length}/></div>
+                {state.can_undo_mapping && <Button variant="ghost" size="sm" disabled={busy}
+                  onClick={()=>void run(()=>api()?.undo_columns(),'已撤销列映射')}><Undo2 size={15}/>撤销列设置</Button>}
                 <Button variant="outline" disabled={busy || !(validSelected.length || displayed.length)} onClick={() => downloadRows(validSelected.length ? validSelected : displayed.map(row=>row.id))}><Download size={16}/>导出</Button>
                 <Button variant="outline" disabled={busy || !(state.rows.length || state.import_issues.length)} onClick={() => void clear()}><Trash2 size={15}/>清空</Button>
               </div>
@@ -380,10 +420,10 @@ export function App() {
                 {visible.map(row=><TableRow key={row.id} data-state={validSelected.includes(row.id)?'selected':undefined}>
                   <TableCell><input aria-label={'选择 '+row.name} type="checkbox" checked={validSelected.includes(row.id)} onChange={e=>selectItem(row.id,e.target.checked)}/></TableCell>
                   <TableCell><button className="file-name" onClick={()=>showDetails(row.id)} title={row.path}><FileSpreadsheet size={16}/><span>{row.name}{row.sheet&&<small> · {row.sheet}</small>}{(row.sample_label||row.source_folder)&&<small> · {row.sample_label||row.source_folder}</small>}</span></button></TableCell>
-                  <TableCell><span className="tag" title={row.mode_hint}>{kindNames[row.kind] || '待确认类型'}</span></TableCell>
+                  <TableCell><span className="tag" title={row.mode_hint}>{kindNames[row.mode] || (row.mode === 'custom' ? '原始 XY' : '待确认类型')}</span></TableCell>
                   <TableCell>{formatNumber.format(row.points)}</TableCell>
                   <TableCell><span className={'mapping-status '+(row.ready?'ready':'')}>{row.ready?<Check size={14}/>:<CircleAlert size={14}/>} {row.needs_sample?'请填样品名':row.ready?'已匹配':'待确认'}</span></TableCell>
-                  <TableCell className="table-context"><Button variant="ghost" size="icon-sm" aria-label={'设置 '+row.name+' 的数据列'} title="设置数据列" onClick={()=>setMapping(row)} disabled={busy||!state.mode}><SlidersHorizontal size={15}/></Button>
+                  <TableCell className="table-context"><Button variant="ghost" size="icon-sm" aria-label={'设置 '+row.name+' 的数据列'} title="设置数据列" onClick={()=>setMapping(row.id)} disabled={busy}><SlidersHorizontal size={15}/></Button>
                     <Button variant="ghost" size="icon-sm" aria-label={'移除 '+row.name} title="移除" onClick={()=>void remove([row.id])} disabled={busy}><X size={15}/></Button></TableCell>
                 </TableRow>)}
                 {!visible.length && <TableRow><TableCell colSpan={6}><div className="table-empty"><div className="empty-icon"><FileSpreadsheet size={24}/></div>
@@ -401,17 +441,36 @@ export function App() {
             </div>
           </Card>}
           {section==='result' && <Card className="result-card">
-            <div className="table-bar"><div><h2>Origin 图片预览</h2><p>{state.result ? basename(state.result.project) : '完成绘图后，图片和工程会出现在这里。'}</p></div>
+            <div className="table-bar"><div><h2>最近绘图结果</h2><p>{state.result ? basename(state.result.project) : '完成绘图后，图片和工程会出现在这里。'}</p></div>
               {state.result && <div className="table-actions"><Button variant="outline" disabled={busy} onClick={showOutput}><FolderOpen size={16}/>输出目录</Button><Button disabled={busy} onClick={()=>void run(()=>api()?.open_origin())}><ExternalLink size={16}/>打开 Origin 编辑</Button></div>}
             </div>
-            {state.result ? <button className="result-preview" onClick={()=>setShowImage(true)} aria-label="放大预览图"><img src={state.result.preview} alt="Origin 导出的绘图"/><span><ZoomIn size={17}/>放大</span></button> :
-              <div className="table-empty"><div className="empty-icon"><Image size={24}/></div><strong>暂无绘图结果</strong><Button variant="outline" onClick={()=>changeSection('work')}>返回绘图工作台</Button></div>}
+            {state.result && <>
+              {state.recent.length > 1 && <label className="graph-select">选择绘图记录
+                <select value={state.result.id} disabled={busy} onChange={e=>void run(()=>api()?.select_result(e.target.value))}>
+                  {state.recent.map(result=><option key={result.id} value={result.id}>{localTime(result.time)} · {result.mode} · {basename(result.project)}</option>)}
+                </select>
+              </label>}
+              <ResultContext result={state.result} current={state.result_current}/>
+            </>}
+            {!!state.result?.preview && <button className="result-preview" onClick={()=>setShowImage(true)} aria-label="放大预览图"><img src={state.result.preview} alt="Origin 导出的绘图"/><span><ZoomIn size={17}/>放大</span></button>}
+            {!state.result?.preview && <div className="table-empty"><div className="empty-icon"><Image size={24}/></div>
+              <strong>{state.result?'图片已移动或无法读取':'暂无绘图结果'}</strong>
+              {!state.result && <Button variant="outline" onClick={()=>changeSection('work')}>返回绘图工作台</Button>}</div>}
           </Card>}
         </motion.div>
         <AnimatePresence>{dragging && section!=='work' && <motion.div className="drop-overlay" initial={{opacity:0}} animate={{opacity:1}} exit={{opacity:0}}><Upload size={30}/>松开鼠标以导入</motion.div>}</AnimatePresence>
       </main>
-      <footer className="footer" role="status"><span>{busy?<LoaderCircle size={14} className="animate-spin"/>:<span className="status-dot"/>}{state.status || '等待操作'}</span>
-        {state.result && <Button variant="ghost" size="sm" onClick={()=>setShowImage(true)}><Image size={15}/>图片预览</Button>}
+      <footer className="footer" role="status">
+        <span>{busy?<LoaderCircle size={14} className="animate-spin"/>:<span className="status-dot"/>}
+          {reconnecting ? '正在重新连接工作台…' : state.status || '等待操作'}
+          {state.busy && state.task && ' · 已用 ' + state.task.elapsed + ' 秒'}
+        </span>
+        {state.busy && state.task && <div className="task-actions">
+          {state.task.stage_seconds >= 45 && <span title={state.task.stage}>仍在等待当前步骤。若 Origin 有对话框，请先处理。</span>}
+          <Button variant="ghost" size="sm" disabled={state.task.cancel_requested}
+            onClick={()=>void run(()=>api()?.cancel_plot(state.task!.id))}>{state.task.cancel_requested?'等待安全停止':'停止绘图'}</Button>
+        </div>}
+        {!!state.result?.preview && <Button variant="ghost" size="sm" onClick={()=>setShowImage(true)}><Image size={15}/>图片预览</Button>}
       </footer>
     </div>
     <CommandDialog open={palette} onOpenChange={setPalette} title="全局搜索" description="搜索操作、绘图模式或已导入的数据。">
@@ -427,14 +486,20 @@ export function App() {
         {!!state.rows.length && <CommandGroup heading="数据文件">{state.rows.map(row=><CommandItem key={row.id} value={row.name+' '+row.sheet+' '+row.path+' '+row.id} onSelect={()=>showDetails(row.id)}><FileSpreadsheet/>{row.name} {row.sheet}</CommandItem>)}</CommandGroup>}
       </CommandList>
     </CommandDialog>
-    {activeDetail && <DataDialog key={activeDetail.id} dataset={activeDetail} dark={dark} mode={state.mode} close={()=>setDetails(null)} map={()=>{setDetails(null);setMapping(activeDetail)}}/>}
-    {mapping && <MappingDialog key={mapping.id} dataset={mapping} state={state} busy={busy} close={()=>setMapping(null)} save={async (x,y,xUnit,yUnit,sampleLabel)=>{
-      const updated=await run(()=>api()?.set_columns(mapping.id,x,y,xUnit,yUnit,sampleLabel),'绘图设置已更新')
-      if (updated && !updated.error) setMapping(null)
-    }}/>}
-    <Dialog open={showImage && !!state.result} onOpenChange={setShowImage}>
+    {plotRows && <PlotPlanDialog rows={plotRows} modeNames={modeNames} graph={state.custom_graph} busy={busy}
+      chooseGraph={graph=>run(()=>api()?.choose_graph(graph))} close={()=>setPlotRows(null)}
+      start={async (ids, revision)=>!!(await run(()=>api()?.start_plot(ids,revision)))}/>}
+    {activeDetail && <DataDialog key={activeDetail.id} dataset={activeDetail} dark={dark} mode={activeDetail.mode}
+      close={()=>setDetails(null)} map={()=>{setDetails(null);setMapping(activeDetail.id)}}/>}
+    {mapping && <MappingDialog key={mapping.id+mapping.mode} dataset={mapping} state={state} busy={busy}
+      close={()=>setMapping(null)} confirmMode={mode=>run(()=>api()?.set_row_mode(mapping.id,mode))}
+      save={async (x,y,xUnit,yUnit,sampleLabel,applyMatching)=>{
+        const updated=await run(()=>api()?.set_columns(mapping.id,x,y,xUnit,yUnit,sampleLabel,applyMatching),'绘图设置已更新')
+        if (updated && !updated.error) setMapping(null)
+      }}/>}
+    <Dialog open={showImage && !!state.result?.preview} onOpenChange={setShowImage}>
       <DialogContent className="image-dialog"><DialogHeader><DialogTitle>图片预览</DialogTitle><DialogDescription>{state.result && basename(state.result.image)}</DialogDescription></DialogHeader>
-        {state.result && <div className="preview-image"><img src={state.result.preview} alt="Origin 绘图预览"/></div>}
+        {state.result && <><ResultContext result={state.result} current={state.result_current}/><div className="preview-image"><img src={state.result.preview} alt="Origin 绘图预览"/></div></>}
         <div className="dialog-actions"><Button variant="outline" disabled={busy} onClick={showOutput}><FolderOpen size={16}/>输出目录</Button><Button disabled={busy} onClick={()=>void run(()=>api()?.open_origin())}><ExternalLink size={16}/>打开 Origin 编辑</Button></div>
       </DialogContent>
     </Dialog>
@@ -465,6 +530,18 @@ export function App() {
   </div>
 }
 
+function localTime(value: string) {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', {hour12:false})
+}
+
+function ResultContext({result,current}:{result:NonNullable<StudioState['result']>,current:boolean}) {
+  return <div className="result-context">
+    <p>{current ? '本次绘图' : '已保存的绘图'} · {localTime(result.time)} · {result.mode} · {result.template}{result.graph && ' / '+result.graph}</p>
+    <details><summary>{result.inputs.length} 项来源</summary><ul>{result.inputs.map((value,index)=><li key={index}>{value}</li>)}</ul></details>
+  </div>
+}
+
 function SortHead({keyName,current,onSort,children}:{keyName:SortKey,current:{key:SortKey;ascending:boolean},onSort:(key:SortKey)=>void,children:ReactNode}) {
   const Icon = current.key!==keyName?ArrowDownUp:current.ascending?ArrowUp:ArrowDown
   return <TableHead aria-sort={current.key===keyName?(current.ascending?'ascending':'descending'):'none'}><button className="sort-label" onClick={()=>onSort(keyName)}>{children}<Icon size={13}/></button></TableHead>
@@ -482,27 +559,43 @@ function ImportIssueRow({issue,busy,retry,dismiss}:{issue:ImportIssue;busy:boole
   </div>
 }
 
-function MappingDialog({dataset,state,busy,close,save}:{dataset:Dataset,state:StudioState,busy:boolean,close:()=>void,save:(x:string,y:string,xUnit:string,yUnit:string,sampleLabel:string)=>Promise<void>}) {
+function MappingDialog({dataset,state,busy,close,confirmMode,save}:{
+  dataset:Dataset; state:StudioState; busy:boolean; close:()=>void; confirmMode:(mode:string)=>Promise<unknown>
+  save:(x:string,y:string,xUnit:string,yUnit:string,sampleLabel:string,applyMatching:boolean)=>Promise<void>
+}) {
+  const {x_units:xUnits,y_units:yUnits} = dataset
+  const [applyMatching,setApplyMatching]=useState(false)
   const [x,setX]=useState(dataset.x || '')
   const [y,setY]=useState(dataset.y || '')
   const [sample,setSample]=useState(dataset.sample_label)
-  const [xUnit,setXUnit]=useState(dataset.x_unit || (state.x_units.length===1?state.x_units[0]:''))
-  const [yUnit,setYUnit]=useState(dataset.y_unit || (state.y_units.length===1?state.y_units[0]:''))
-  const rateAxes = state.mode === 'rate' ? dataset.rate_axes : null
+  const [xUnit,setXUnit]=useState(dataset.x_unit || (xUnits.length===1?xUnits[0]:''))
+  const [yUnit,setYUnit]=useState(dataset.y_unit || (yUnits.length===1?yUnits[0]:''))
+  const rateAxes = dataset.mode === 'rate' ? dataset.rate_axes : null
   const unitOptions = (values:string[]) => <><option value="" disabled>请选择单位</option>{values.map(value=><option key={value}>{value}</option>)}</>
   const columnOptions = (names: string[]) => <><option value="" disabled>请选择数据列</option>{names.map(column=><option key={column}>{column}</option>)}</>
   return <Dialog open onOpenChange={open=>{if (!open&&!busy)close()}}>
     <DialogContent><DialogHeader><DialogTitle>样品与数据列</DialogTitle><DialogDescription>{dataset.path} {dataset.sheet}</DialogDescription></DialogHeader>
-      <form onSubmit={e=>{e.preventDefault();void save(x,y,xUnit,yUnit,sample)}}>
+      {state.auto_mode && <label className="graph-select">该数据的处理方式
+        <select value={dataset.mode} disabled={busy} onChange={e=>void confirmMode(e.target.value)}>
+          <option value="" disabled>请选择实验类型</option>
+          {state.modes.map(mode=><option key={mode.id} value={mode.id}>{mode.label}</option>)}
+        </select>
+      </label>}
+      {!dataset.mode && <p className="mode-help">{dataset.mode_hint || '确认实验类型后可设置数据列。'}</p>}
+      {dataset.mode && <form onSubmit={e=>{e.preventDefault();void save(x,y,xUnit,yUnit,sample,applyMatching)}}>
         <div className="column-form">
           <label className="sample-name">样品名{dataset.needs_sample?'（必填）':'（可选）'}<Input value={sample} onChange={e=>setSample(e.target.value)} placeholder={dataset.source_folder||'填写用于区分来源的名称'}/></label>
-          <label>X 列<select aria-label="X 列" value={x} onChange={e=>{setX(e.target.value);setXUnit(state.x_units.length===1?state.x_units[0]:'')}}>{columnOptions(rateAxes?[rateAxes.x]:dataset.columns)}</select></label>
-          <label>X 单位<select aria-label="X 单位" value={xUnit} onChange={e=>setXUnit(e.target.value)}>{unitOptions(state.x_units)}</select></label>
-          <label>Y 列<select aria-label="Y 列" value={y} onChange={e=>{setY(e.target.value);setYUnit(rateAxes?.y[e.target.value] || (state.y_units.length===1?state.y_units[0]:''))}}>{columnOptions(rateAxes?Object.keys(rateAxes.y):dataset.columns)}</select></label>
-          <label>Y 单位<select aria-label="Y 单位" value={yUnit} onChange={e=>setYUnit(e.target.value)}>{unitOptions(rateAxes && rateAxes.y[y]?[rateAxes.y[y]]:state.y_units)}</select></label>
+          <label>X 列<select aria-label="X 列" value={x} onChange={e=>{setX(e.target.value);setXUnit(xUnits.length===1?xUnits[0]:'')}}>{columnOptions(rateAxes?[rateAxes.x]:dataset.columns)}</select></label>
+          <label>X 单位<select aria-label="X 单位" value={xUnit} onChange={e=>setXUnit(e.target.value)}>{unitOptions(xUnits)}</select></label>
+          <label>Y 列<select aria-label="Y 列" value={y} onChange={e=>{setY(e.target.value);setYUnit(rateAxes?.y[e.target.value] || (yUnits.length===1?yUnits[0]:''))}}>{columnOptions(rateAxes?Object.keys(rateAxes.y):dataset.columns)}</select></label>
+          <label>Y 单位<select aria-label="Y 单位" value={yUnit} onChange={e=>setYUnit(e.target.value)}>{unitOptions(rateAxes && rateAxes.y[y]?[rateAxes.y[y]]:yUnits)}</select></label>
         </div>
+        {dataset.compatible > 0 && <label className="mapping-reuse">
+          <input type="checkbox" checked={applyMatching} onChange={e=>setApplyMatching(e.target.checked)}/>
+          同时将列和单位应用到其他 {dataset.compatible} 项同结构数据
+        </label>}
         <div className="dialog-actions"><Button variant="outline" type="button" onClick={close} disabled={busy}>取消</Button><Button disabled={busy||!x||!y||x===y||!xUnit||!yUnit||(dataset.needs_sample&&!sample.trim())} type="submit">应用</Button></div>
-      </form>
+      </form>}
     </DialogContent>
   </Dialog>
 }
@@ -510,20 +603,21 @@ function MappingDialog({dataset,state,busy,close,save}:{dataset:Dataset,state:St
 function DataDialog({dataset,dark,mode,close,map}:{dataset:Dataset,dark:boolean,mode:string,close:()=>void,map:()=>void}) {
   const [page,setPage]=useState(0)
   const [preview,setPreview]=useState<DataPreview | null>(null)
+  const [viewport,setViewport]=useState<[number,number] | null>(null)
   const [error,setError]=useState('')
   const [loading,setLoading]=useState(true)
   useEffect(()=>{
     let cancelled=false
     setLoading(true)
-    api()?.preview_rows(dataset.id,page*RAW_PAGE_SIZE,RAW_PAGE_SIZE).then(reply=>{
+    api()?.preview_rows(dataset.id,page*RAW_PAGE_SIZE,RAW_PAGE_SIZE,viewport).then(reply=>{
       if(cancelled)return
       if(reply.ok){ setPreview(reply);setError('') }else setError(reply.error)
     }).catch(reason=>{if(!cancelled)setError(String(reason))}).finally(()=>{if(!cancelled)setLoading(false)})
     return ()=>{cancelled=true}
-  },[dataset.id,page])
+  },[dataset.id,page,viewport])
   const series=preview?.series
   const plotSeries=useMemo(()=>series?[series,...(series.traces||[])].map(trace=>({
-    name:trace.name||dataset.name,points:trace.x.map((x,i)=>[x,trace.y[i]] as const),color:trace.color,
+    name:trace.name||dataset.name,points:trace.x.map((x,i)=>[x,trace.y[i]] as const),color:trace.color,total:trace.total,
     kind:mode==='rate'?'scatter' as const:'line' as const,
   })):[],[series,dataset.name,mode])
   const chartError=error||preview?.series_error||''
@@ -531,7 +625,7 @@ function DataDialog({dataset,dark,mode,close,map}:{dataset:Dataset,dark:boolean,
   return <Dialog open onOpenChange={open=>{if(!open)close()}}>
     <DialogContent className="data-dialog"><DialogHeader><DialogTitle>{dataset.name}</DialogTitle><DialogDescription>{dataset.path}{dataset.confirmed_start_row && ' · 已确认从原始第 '+dataset.confirmed_start_row+' 行读取'}</DialogDescription></DialogHeader>
       <Suspense fallback={<div className="table-empty" role="status">正在加载图表…</div>}>
-        <PlotPreview series={plotSeries} xLabel={series?.x_title} yLabel={series?.y_title} dark={dark} state={loading?'loading':chartError?'error':'idle'} error={chartError} className="data-plot"/>
+        <PlotPreview series={plotSeries} xLabel={series?.x_title} yLabel={series?.y_title} dark={dark} state={loading?'loading':chartError?'error':'idle'} error={chartError} onViewport={setViewport} className="data-plot"/>
       </Suspense>
       {dataset.rate_axes && <p className="mode-help">逐圈放电汇总 · {dataset.mode_hint}</p>}
       <div className="raw-table">
@@ -539,7 +633,7 @@ function DataDialog({dataset,dark,mode,close,map}:{dataset:Dataset,dark:boolean,
           <TableBody>{preview?.rows.map((row,i)=><TableRow key={i}>{row.map((cell,j)=><TableCell key={j}>{cell??''}</TableCell>)}</TableRow>)}</TableBody>
         </Table>
       </div>
-      <div className="table-footer"><Button variant="outline" disabled={!mode} onClick={map}><SlidersHorizontal size={15}/>设置列</Button>
+      <div className="table-footer"><Button variant="outline" onClick={map}><SlidersHorizontal size={15}/>设置列</Button>
         <div className="pagination"><span>第 {page+1} / {totalPages} 页</span><Button variant="outline" size="icon-sm" aria-label="原始数据上一页" disabled={page===0||loading} onClick={()=>setPage(p=>p-1)}><ChevronLeft size={15}/></Button>
           <Button variant="outline" size="icon-sm" aria-label="原始数据下一页" disabled={page+1>=totalPages||loading} onClick={()=>setPage(p=>p+1)}><ChevronRight size={15}/></Button></div>
       </div>

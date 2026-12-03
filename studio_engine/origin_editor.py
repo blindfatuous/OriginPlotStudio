@@ -38,3 +38,12 @@ def open_project(path=None):
             dll_directory(sys._MEIPASS)
     return subprocess.Popen(args, cwd=exe.parent)
 
+def open_folder(path):
+    import pythoncom
+
+    pythoncom.CoInitialize()
+    try:
+        os.startfile(path, 'open')
+    finally:
+        pythoncom.CoUninitialize()
+

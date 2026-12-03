@@ -39,10 +39,11 @@ PROFILES=bootstrap.ROOT/'import_profiles.json'
 
 ROLE_PATTERNS = {
     'potential': r'potential|voltage|电位|电压|^Ewe|^E\s*[/\(]',
-    'time': r'^time|时间|^t\s*[/\(]',
+    'time': r'^(?:(?:elapsed|total|test|step|cycle)[ _-]*)*time(?:\b|_)|时间|时长|^t\s*[/\[(]',
     'current_density': r'current.?density|电流密度|(?:[mµμu]?A)\s*(?:/\s*g|[·⋅ ]*g\s*[\^⁻−-])|^j\s*[/\(]',
     'capacitance': r'capacitance|比电容|(?<![充放])电容|F\s*[/·]?\s*g(?:\b|\^|\+|\-)',
-    'cycle': r'cycle|循环|圈数', 'current': r'^current|电流|^I\s*[/\(]',
+    'cycle': r'^(?:cycle(?:[ _-]*(?:number|no\.?|index|id|count|#))?|(?:仪器)?循环(?:编号|序号|号|次数|圈数)?|圈号|圈数)(?:\s*[\[(](?:#|圈|圈数|-)[\])])?$',
+    'current': r'^current|电流|^I\s*[/\(]',
     'sample': r'^sample|样品', 'scan_rate': r'scan.?rate|扫描速率',
     'frequency': r'freq|频率|^f\s*[/\[(]\s*[mkuµμ]?hz',
     'z_real': r"^(?:re\s*\(?z\)?|z\s*re(?:al)?|z[′'](?:\s*[/\(]|$))|实部",
@@ -230,8 +231,12 @@ def read_text(path, first_row=None):
 def _electrochemical_method(ds, mapping):
     if 'potential' not in mapping:
         return 'unknown'
-    cv = 'current' in mapping or 'current_density' in mapping
-    gcd = 'time' in mapping
+    # Two possible current or time columns leave the mapping undecided, but
+    # they are still evidence that both experimental methods are possible.
+    def present(role):
+        return role in mapping or any(re.search(ROLE_PATTERNS[role], str(c), re.I) for c in ds.frame.columns)
+    cv = present('current') or present('current_density')
+    gcd = present('time')
     methods = set()
     patterns = {
         'cv': r'(?:cyclic voltam(?:metry|mogram)|CV|循环伏安(?:法|测试)?)',
@@ -316,6 +321,11 @@ def load_file(path, *, source_path=None, first_row=None):
             frame = frame.reset_index(drop=True)
             datasets.append(infer(Dataset(path,frame,{**origin, 'sha256':hashlib.sha256(path.read_bytes()).hexdigest()},sheet=name)))
         return datasets
+    if path.suffix.lower() == '.csv' and first_row is None:
+        from .exchange_csv import read_exchange
+        restored = read_exchange(path)
+        if restored is not None:
+            return restored
     ds = read_text(path, first_row)
     ds.metadata.update(origin)
     return [infer(ds)]

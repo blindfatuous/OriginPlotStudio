@@ -23,11 +23,12 @@ WINDOW_HOST = Path(__file__).resolve().parent / 'native' / 'bin' / 'WindowHost.e
 API_METHODS = frozenset({
     'get_state', 'import_uploads', 'retry_import', 'dismiss_import', 'remove_items', 'clear_data',
     'import_template', 'choose_graph', 'set_mode', 'preview_rows', 'set_columns',
-    'start_plot', 'poll', 'export_rows', 'open_origin', 'open_output',
+    'start_plot', 'plot_plan', 'poll', 'cancel_plot', 'export_rows', 'open_origin', 'open_output',
+    'set_row_mode', 'set_template_source', 'undo_columns', 'select_result',
 })
 UPDATE_METHODS = {
     'update_state': 'get_state', 'update_check': 'check', 'update_download': 'download',
-    'update_cancel': 'cancel', 'update_install': 'install',
+    'update_cancel': 'cancel', 'update_install': 'install', 'update_package': 'verified_package',
     'update_set_auto_check': 'set_auto_check', 'update_set_channel': 'set_channel',
 }
 MAX_REQUEST = 144 * 1024 * 1024
@@ -180,7 +181,9 @@ def launch(paths=()):
                         close_workbench_window(window)
             if result:
                 logging.warning('Workbench window closed with exit code %s', result)
-            api.wait_until_idle()
+            api.request_shutdown()
+            if not api.wait_until_idle(timeout=8):
+                logging.warning('Workbench closed while Origin was returning from a plotting call.')
         finally:
             server.shutdown()
 

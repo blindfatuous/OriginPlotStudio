@@ -146,6 +146,16 @@ if ($manifest.version -ne $version -or $manifest.asset -ne $setup.Name -or
 3. 保存 Origin 中的工作，确认安装。验证工作台重新启动，设置页显示目标版本，同一文件可以再次打开、预览并进入 Origin 编辑。比较原结果的摘要，检查用户设置。再次检查更新，当前版本应无需重复安装。
 4. 分别覆盖断网、下载中断、安装包内容变更、签名无效和安装失败。记录客户端提示、是否保留可运行版本、恢复网络后的重试结果。记录使用的标签、两个版本、Windows 和 Origin 版本，以及测试的具体结果。
 
+### 核对七种发布模板
+
+在装有已激活 Origin 的 Windows x64 电脑运行下列命令。脚本只使用随 EXE 发布的模板和合成数据，生成可编辑 Origin 工程、600 dpi 图片和核对报告。
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 .\scripts\verify-release-templates.py .\build\release-template-qa
+```
+
+核对报告包含 Origin 版本、模板图页、轴单位、范围、图层和曲线点数。用同一发布 EXE 再走一遍导入和绘图，查看标题、图例和 EIS 放大窗。跨版本验收至少比对 Origin 2017C 与一台已安装 Origin 2021 或更新版本的 Windows 电脑。保留两份报告及参考图。
+
 ## 回退与修复发布
 
 **安装中失败。** 重新打开工作台，在「设置」确认实际运行版本及本次安装结果。若无法启动，先保存已有数据目录，再从原仓库的历史 Release 下载并手动运行已验证的上一版安装包。

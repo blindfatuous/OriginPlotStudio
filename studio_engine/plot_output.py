@@ -1,4 +1,5 @@
 """An Origin template draw publishes one editable project and its matching PNG."""
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -21,6 +22,7 @@ from .curve_styles import reference_colors
 class PlotResult:
     project: Path
     image: Path
+    graph: str = ''
 
 
 def verify_graph(c, project, graph, curves, links):
@@ -41,6 +43,19 @@ def verify_graph(c, project, graph, curves, links):
                 raise RuntimeError(f'工程重开后 EIS 第 {li} 层横纵轴的每欧姆长度不一致。')
             if c.number('layer.isisometric') != 1:
                 raise RuntimeError('工程重开后 EIS 图层没有保留等比例设置。')
+    c.activate(graph, 1)
+    for axis, label in zip(('x', 'y'), curves[0]['analysis'].get('visible_axes', ())):
+        if c.number(label + '.show') != 1 or c.string(label + '.text$') != curves[0][axis + '_title']:
+            raise RuntimeError(f'工程重开后 {axis.upper()} 轴标题或单位发生变化。')
+    for axis in ('x', 'y'):
+        low, high = c.number(f'layer.{axis}.from'), c.number(f'layer.{axis}.to')
+        if not np.isfinite([low, high]).all() or high <= low:
+            raise RuntimeError(f'工程重开后 {axis.upper()} 轴范围无效。')
+        for curve in curves:
+            values = curve[axis]
+            tol = max(abs(low), abs(high), 1e-12) * 1e-8
+            if min(values) < low - tol or max(values) > high + tol:
+                raise RuntimeError(f'工程重开后 {axis.upper()} 轴范围截断了实测数据。')
     checked_books = set()
     colors = reference_colors(curves)
     for link in links:
@@ -90,9 +105,11 @@ def verify_graph(c, project, graph, curves, links):
                         raise RuntimeError(f'工程重开后 {bk} 的 {key} 列与 EIS 实测数据不一致。')
                 checked_books.add(bk)
             continue
-        for idx in sorted({1, count//2+1, count}):
-            if not np.isclose(c.number(f'apX[{idx}]'),p['x'][idx-1],rtol=1e-10,atol=1e-12):raise RuntimeError('工程重开后 X 数据不一致')
-            if not np.isclose(c.number(f'apY[{idx}]'),p['y'][idx-1],rtol=1e-10,atol=1e-12):raise RuntimeError('工程重开后 Y 数据不一致')
+        for ci, axis in enumerate(('x', 'y')):
+            actual = np.asarray(c.read_column(bk, ci, count), dtype=float).ravel()
+            expected = p[axis]
+            if actual.shape != expected.shape or not np.allclose(actual, expected, rtol=1e-10, atol=1e-12):
+                raise RuntimeError(f'工程重开后 {axis.upper()} 数据列与原曲线不一致。')
     inset=curves[0]['analysis'].get('inset',{})
     if inset.get('enabled'):
         c.activate(graph,inset['layer'])
@@ -122,10 +139,12 @@ def publish_result(project, preview, output, name):
     return PlotResult(final / project.name, final / preview.name)
 
 
-def render_plot(entries, kind, template_path=None, template_graph=None, output_root=None):
-    curves = prepare_curves(entries, kind)
+def render_plot(entries, kind, template_path=None, template_graph=None, output_root=None, *, checkpoint=None, curves=None, controller=None):
+    report = checkpoint or (lambda stage: None)
+    report('准备曲线')
+    curves = curves if curves is not None else prepare_curves(entries, kind)
     first_file = entries[0][0].path
-    stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', first_file.stem)[:45].strip(' .') or '数据'
+    stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', entries[0][0].source_path.stem)[:45].strip(' .') or '数据'
     if len(curves) > 1:
         stem += f'_等{len(curves)}条'
     suffix = {'gcd':'GCD_末圈充放电', 'gcd_discharge':'GCD_仅放电'}.get(kind, kind.upper())
@@ -133,25 +152,30 @@ def render_plot(entries, kind, template_path=None, template_graph=None, output_r
     output = Path(output_root) if output_root else first_file.parent / '绘图结果'
     try:
         output.mkdir(parents=True, exist_ok=True)
-        staging = tempfile.TemporaryDirectory(dir=output, prefix='.绘图_')
+        staging = tempfile.TemporaryDirectory(dir=output, prefix='.绘图_', ignore_cleanup_errors=True)
     except PermissionError:
         if output_root:
             raise
         output = bootstrap.ROOT / '绘图结果'
         output.mkdir(parents=True, exist_ok=True)
-        staging = tempfile.TemporaryDirectory(dir=output, prefix='.绘图_')
+        staging = tempfile.TemporaryDirectory(dir=output, prefix='.绘图_', ignore_cleanup_errors=True)
     with staging as working:
         stage = Path(working)
         ready = stage / 'result'
         ready.mkdir()
-        with OriginController() as c:
+        if controller is None:
+            report('连接 Origin')
+        with (OriginController() if controller is None else nullcontext(controller)) as c:
+            report('写入数据并绘制图页')
             graph, links, _ = PlotManager(c).draw(curves, stage, {
                 'template_path':template_path, 'template_graph':template_graph,
             })
             c.activate(graph)
             project = ready / (name + ('.opju' if c.op else '.opj'))
             preview = ready / (name + '.png')
+            report('保存可编辑工程')
             c.save(project)
+            report('导出 600 DPI 图片')
             c.execute(f'expGraph type:=png path:={ltquote(ready)} filename:={ltquote(name)} '
                       'overwrite:=replace theme:="" tr2.PNG.dotsperinch:=600;')
             if not preview.is_file():
@@ -160,7 +184,10 @@ def render_plot(entries, kind, template_path=None, template_graph=None, output_r
                 if image.format != 'PNG' or min(image.size) < 2:
                     raise RuntimeError('Origin 导出的预览图无效。')
                 image.verify()
+            report('重新打开工程并核对曲线')
             verify_graph(c, project, graph, curves, links)
             c.release_project()
-        return publish_result(project, preview, output, name)
+        report('发布已校验的结果')
+        saved = publish_result(project, preview, output, name)
+        return PlotResult(saved.project, saved.image, graph)
 

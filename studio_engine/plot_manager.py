@@ -59,6 +59,23 @@ def compute_axis_limits(curves, kind, aspect=1.0):
     return limits
 
 
+def graph_candidates(inspection):
+    return [g['name'] for g in inspection['graphs'] if len(g['layers']) == 1
+            and g['layers'][0]['plots']
+            and all(p['plot_type'] in (200, 201, 202) for p in g['layers'][0]['plots'])]
+
+
+def inspect_template(path):
+    from .origin_controller import OriginController
+    from .template_inspector import inspect_project
+    with OriginController() as controller:
+        inspected = inspect_project(controller, path)
+    names = graph_candidates(inspected)
+    if not names:
+        raise ValueError('该工程缺少可复用的单图层二维折线、散点或点线图。请在 Origin 中另存符合条件的图页。')
+    return names
+
+
 class PlotManager:
     def __init__(self, controller):
         self.c = controller
@@ -75,9 +92,9 @@ class PlotManager:
             raise ValueError('不同绘图类型必须分别输出。')
         definition = self.config['templates'].get(kind, {})
         inspection = self.manifest['templates'].get(kind, {})
-        path = (Path(params['template_path']) if kind == 'custom'
+        path = (Path(params['template_path']) if params.get('template_path')
                 else bootstrap.RESOURCE_ROOT / definition['file'])
-        if kind != 'custom' and not path.is_file():
+        if not params.get('template_path') and not path.is_file():
             path = bootstrap.RESOURCE_ROOT / 'release_templates' / path.name
             inspection = self.release_manifest['templates'].get(kind, {})
         before = sha256(path)
@@ -85,12 +102,10 @@ class PlotManager:
         if before != inspection.get('sha256'):
             from .template_inspector import inspect_project
             inspection = inspect_project(self.c, work, loaded=True)
-        candidates = [g['name'] for g in inspection['graphs'] if len(g['layers']) == 1
-                      and g['layers'][0]['plots']
-                      and all(p['plot_type'] in (200,201,202) for p in g['layers'][0]['plots'])]
+        candidates = graph_candidates(inspection)
         if not candidates:
             raise ValueError('模板需要包含一个单图层的二维折线、散点或点线图。')
-        graph = params.get('template_graph') or definition.get('graph')
+        graph = params.get('template_graph') or (None if params.get('template_path') else definition.get('graph'))
         if graph not in candidates:
             if len(candidates) != 1:
                 raise ChooseGraph(candidates)
@@ -147,11 +162,11 @@ class PlotManager:
             books.append(self.c.write_sheet(f'APData{i+1}', columns, labels, units, comments))
         self.c.activate(graph, li)
         self.c.execute('layer -gu;')
-        if kind == 'eis' or not self.c.op:
+        if kind in ('eis', 'rate') or not self.c.op:
             # Rebinding legacy curves with layer -cx/-cy can open a modal rescale
             # prompt inside the hidden COM instance. Add the full XY pair explicitly.
             for i, book in enumerate(books):
-                plot_type = 202 if kind == 'eis' else int(styles[i % len(styles)]['plot_type'] or 200)
+                plot_type = {'eis': 202, 'rate': 201}.get(kind, int(styles[i % len(styles)]['plot_type'] or 200))
                 self.c.execute(f'plotxy iy:=[{book}]1!(1,2) plot:={plot_type} ogl:=[{graph}]{li}! rescale:=0 legend:=0;')
             for old in reversed(styles):
                 self.c.execute(f'layer -e {old["source_y"]};')
@@ -189,7 +204,7 @@ class PlotManager:
             self.c.execute(f'set apPlot -b 1; set apPlot -e {len(p["x"])};')
         legend = '\r\n'.join('\\l(' + str(i + 1) + ') ' + p['label'] for i, p in enumerate(curves))
         self.c.set_string('legend.text$', legend)
-        if kind != 'custom':
+        if kind != 'custom' or params.get('template_path'):
             self.c.set_string('XB.text$',curves[0]['x_title'])
             self.c.set_string('YL.text$',curves[0]['y_title'])
         # These supplied projects use custom Text/Text1 labels while XB/YL are
@@ -212,6 +227,10 @@ class PlotManager:
         for axis, (begin, end, step) in axis_limits.items():
             self.c.execute(f'layer.{axis}.from={begin:.14g}; layer.{axis}.to={end:.14g}; layer.{axis}.inc={step:.14g};')
         self.c.execute('doc -l;')
+        if kind != 'custom':
+            self.c.clear_sample_labels()
+            if kind != 'xrd':
+                self.c.execute('legend.show=1;layer.x.showLabels=1;layer.y.showLabels=1;')
         if kind == 'xrd':
             self.format_xrd(curves)
         elif kind != 'custom':
@@ -231,6 +250,27 @@ class PlotManager:
             self.c.execute('layer.isisometric=1;')
             for p in curves:
                 p['analysis']['inset'] = inset
+        self.c.activate(graph, li)
+        # The bundled template titles are free-standing text saved against seed-data coordinates.
+        bundled = before in {t.get('sha256') for t in self.release_manifest['templates'].values()}
+        if kind != 'rate' and (bundled or params.get('template_path')):
+            labels = g['layers'][li - 1]['graphic_objects']
+            seed_titles = {v for d in self.config['templates'].values() for v in d.get('axis_labels', {}).values()}
+            for obj in labels:
+                if obj['name'] in {'XB', 'YL'} or (obj['name'] in seed_titles and
+                        (bundled or re.search(r'intensity|potential|current|time|impedance|2θ|capacit', obj['text'] or '', re.I))):
+                    self.c.execute(obj['name'] + '.show=0;')
+            x0, x1 = self.c.number('layer.x.from'), self.c.number('layer.x.to')
+            y0, y1 = self.c.number('layer.y.from'), self.c.number('layer.y.to')
+            for name, title, x, y, angle in [
+                ('APAxisX', curves[0]['x_title'], (x0+x1)/2, y0-.13*(y1-y0), 0),
+                ('APAxisY', curves[0]['y_title'], x0-.13*(x1-x0), (y0+y1)/2, 90),
+            ]:
+                self.c.execute(f'label -n {name} "Axis";{name}.attach=2;{name}.font=font(Times New Roman);'
+                               f'{name}.fsize=22;{name}.rotate={angle};')
+                self.c.set_string(name + '.text$', title)
+                self.c.execute(f'doc -l;{name}.x={x:.12g};{name}.y={y:.12g};')
+            curves[0]['analysis']['visible_axes'] = ('APAxisX', 'APAxisY')
         assert sha256(path) == before, '模板文件被改写'
         return graph, links, work
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowDownToLine, Check, ChevronDown, CircleAlert, LoaderCircle, RefreshCw, RotateCw } from 'lucide-react'
+import { ArrowDownToLine, Check, ChevronDown, CircleAlert, Copy, FolderOpen, LoaderCircle, RefreshCw, RotateCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { Card } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { api, type UpdateState } from '@/studio'
@@ -71,6 +72,7 @@ export function useSoftwareUpdates(visible: boolean) {
       const reply = await command(client)
       if (!reply.ok) throw new Error(reply.error)
       if (mounted.current) accept(reply)
+      return reply
     } catch (reason) {
       if (mounted.current) setError(messageFor(reason))
     } finally {
@@ -103,6 +105,9 @@ export function SoftwareUpdates({updates,workspaceBusy,hasData}:{
 }) {
   const {state, error, run, pending} = updates
   const [confirmVersion, setConfirmVersion] = useState('')
+  const [downloaded, setDownloaded] = useState<{path:string; version:string} | null>(null)
+  const [packageNotice, setPackageNotice] = useState('')
+  const pathField = useRef<HTMLInputElement>(null)
   const phase = state?.phase
   const installing = phase === 'installing'
   const downloading = phase === 'downloading'
@@ -111,6 +116,22 @@ export function SoftwareUpdates({updates,workspaceBusy,hasData}:{
   const displayDate = state?.released_at ? releaseDate(state.released_at) : '—'
   const retryDownload = phase === 'error' || phase === 'cancelled' || phase === 'install_error'
   const progress = Math.max(0, Math.min(100, state?.progress || 0))
+  async function packageLocation(reveal: boolean) {
+    const reply = await run(client => client.update_package(reveal))
+    if (!reply?.package_path) return
+    setDownloaded({path:reply.package_path,version:reply.version})
+    if (reveal) {
+      setPackageNotice(reply.package_opened ? '已打开安装包所在目录。' : 'Windows 未能打开目录，可复制下方路径。')
+    } else {
+      try {
+        await navigator.clipboard.writeText(reply.package_path)
+        setPackageNotice('已复制校验通过的安装包路径。')
+      } catch {
+        requestAnimationFrame(() => { pathField.current?.focus(); pathField.current?.select() })
+        setPackageNotice('路径已选中，按 Ctrl+C 复制。')
+      }
+    }
+  }
   return <div className="updates-page">
     <Card className="updates-card">
       <div className="updates-heading"><h2>软件更新</h2>
@@ -135,7 +156,8 @@ export function SoftwareUpdates({updates,workspaceBusy,hasData}:{
         <div><span>{bytes(state.downloaded_bytes)}{state.total_bytes > 0 && ' / '+bytes(state.total_bytes)+' · '+Math.floor(progress)+'%'}</span>
           <span>{bytes(state.speed_bps)}/s</span></div>
       </div>}
-      {(state?.can_download || state?.can_cancel || state?.can_install) && <div className="update-actions">
+      {state?.install_reason && state.enabled && <p className="mode-help">{state.install_reason}</p>}
+      {(state?.can_download || state?.can_cancel || state?.can_install || state?.can_reveal) && <div className="update-actions">
         {state.can_download && !state.can_install && <Button disabled={pending} onClick={()=>void run(client=>client.update_download())}>
           <ArrowDownToLine/>{retryDownload?'重新下载':'下载更新'}
         </Button>}
@@ -143,7 +165,15 @@ export function SoftwareUpdates({updates,workspaceBusy,hasData}:{
           {downloading?'取消下载':'取消检查'}
         </Button>}
         {state.can_install && <Button disabled={!canInstall} onClick={()=>setConfirmVersion(state.version)}><RotateCw/>安装并重启</Button>}
+        {state.can_reveal && <>
+          <Button variant="outline" disabled={pending} onClick={()=>void packageLocation(true)}><FolderOpen/>打开安装包目录</Button>
+          <Button variant="outline" disabled={pending} onClick={()=>void packageLocation(false)}><Copy/>复制安装包路径</Button>
+        </>}
         {state.can_install && workspaceBusy && <small>当前工作区任务结束后即可安装。</small>}
+      </div>}
+      {state?.can_reveal && downloaded && downloaded.version === state.version && <div className="output-path">
+        <Input readOnly ref={pathField} value={downloaded.path} aria-label="已校验的安装包路径"/>
+        <p role="status">{packageNotice}</p>
       </div>}
       {state?.notes && <section className="release-notes"><h3>更新内容</h3><p>{state.notes}</p></section>}
     </Card>
