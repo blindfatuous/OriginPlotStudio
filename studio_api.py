@@ -22,7 +22,8 @@ from studio_engine.plot_inputs import (Columns, ROLES, TEMPLATES, UNITS, column_
 from studio_engine.exchange_csv import write_csv
 from studio_engine.plot_manager import ChooseGraph, inspect_template
 from studio_engine.preview import preview_series
-from studio_engine.result_history import read_recent, with_preview, write_recent
+from studio_engine.result_history import read_recent, with_preview
+from studio_engine.runtime_paths import write_json
 from studio_engine.plot_output import render_plot
 
 log = logging.getLogger(__name__)
@@ -71,14 +72,37 @@ class StudioAPI:
         self._result_revision = -1
         self._error = ''
         self._status = '导入实验数据以开始绘图。'
-        self._output_root = Path(output_root) if output_root else None
+        self._output_root = Path(output_root).resolve() if output_root else None
+        self._results_directory = self._output_root or ROOT / '绘图结果'
         self._history_path = (self._output_root or ROOT) / 'recent-plots.json'
+        self._appearance_path = self._history_path.with_name('appearance.json')
+        self._theme = self._read_theme()
         self._recent = read_recent(self._history_path)
         self._result = with_preview(self._recent[0]) if self._recent else None
         self._uploads = None
         self._templates = None
         self._uploaded_paths = set()
         self._update_closing = False
+
+    def _read_theme(self):
+        try:
+            config = json.loads(self._appearance_path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return 'light'
+        return 'dark' if isinstance(config, dict) and config.get('theme') == 'dark' else 'light'
+
+    @property
+    def theme(self):
+        return self._theme
+
+    @bridge_action
+    def set_theme(self, theme):
+        if theme not in ('light', 'dark'):
+            raise ValueError('请选择浅色或深色主题。')
+        with self._lock:
+            write_json(self._appearance_path, {'theme': theme})
+            self._theme = theme
+        return {'ok': True, 'theme': theme}
 
     def handoff_update(self, start_installer):
         with self._lock:
@@ -174,6 +198,7 @@ class StudioAPI:
                         stage_seconds=round(time.monotonic() - task['stage_started']))
         return {
             'ok': True, 'mode': self._mode, 'auto_mode': not self._explicit_mode,
+            'results_directory': str(self._results_directory),
             'import_issues': [{'id': key, 'name': str(source or path), 'error': error}
                               for key, (path, source, error) in self._import_issues.items()],
             'modes': [{'id': key, 'label': label} for key, label in TEMPLATES.items()],
@@ -643,7 +668,7 @@ class StudioAPI:
             self._task['published'] += 1
             self._task['result_ids'].append(item['id'])
             try:
-                write_recent(self._history_path, self._recent)
+                write_json(self._history_path, self._recent)
             except OSError:
                 log.exception('Could not store recent Origin plots')
                 return '已生成文件，但无法保存最近结果列表。请在结果页查看保存位置。'
@@ -666,7 +691,7 @@ class StudioAPI:
                     label = TEMPLATES.get(mode, '原始 XY')
                     output = self._output_root
                     if not output and entries[0][0].path in self._uploaded_paths:
-                        output = ROOT / '绘图结果'
+                        output = self._results_directory
                     def checkpoint(stage):
                         self._checkpoint(stage, index, label)
                     artifact = render_plot(entries, mode, template, graph, output_root=output,
@@ -740,6 +765,12 @@ class StudioAPI:
             return self._state()
 
     @bridge_action
+    def open_results_directory(self):
+        directory = self._results_directory
+        directory.mkdir(parents=True, exist_ok=True)
+        return self._open_output_directory(directory)
+
+    @bridge_action
     def open_output(self):
         with self._lock:
             if not self._result:
@@ -749,16 +780,18 @@ class StudioAPI:
         directory = project.parent
         if not directory.is_dir():
             raise ValueError(f'输出目录已移动或不存在。\n{directory}')
+        return self._open_output_directory(directory, [('project', project), ('image', image)])
+
+    def _open_output_directory(self, directory, result_files=None):
         folder = None
         try:
             open_folder(directory)
         except OSError as exc:
             log.info('Explorer could not open output directory: %s', exc)
-            files = []
-            for kind, path in [('project', project), ('image', image)]:
-                if path.is_file():
-                    files.append({'kind': kind, 'name': path.name, 'size': path.stat().st_size})
-            folder = {'path': str(directory), 'files': files}
+            folder = {'path': str(directory)}
+            if result_files is not None:
+                folder['files'] = [{'kind': kind, 'name': path.name, 'size': path.stat().st_size}
+                                   for kind, path in result_files if path.is_file()]
         with self._lock:
             self._status = '已在工作台显示输出目录。' if folder else '已打开绘图结果文件夹。'
             self._error = ''

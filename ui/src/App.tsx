@@ -49,7 +49,8 @@ export function App() {
   const updates = useSoftwareUpdates(section === 'settings')
   const notified = useRef(new Set<string>())
   const [collapsed, setCollapsed] = useState(false)
-  const [dark, setDark] = useState(() => localStorage.getItem('origin-theme') === 'dark')
+  const [dark, setDark] = useState(() => document.documentElement.classList.contains('dark'))
+  const [savingTheme, setSavingTheme] = useState(false)
   const [palette, setPalette] = useState(false)
   const [filter, setFilter] = useState('')
   const [sort, setSort] = useState<{key:SortKey; ascending:boolean}>({key:'name',ascending:true})
@@ -115,9 +116,30 @@ export function App() {
 
   const chooseFiles = useCallback(() => filesPicker.current?.click(), [])
 
-  function showOutput() {
+  async function toggleTheme() {
+    if (savingTheme) return
+    const theme = dark ? 'light' : 'dark'
+    const client = api()
+    if (!client) {
+      setDark(theme === 'dark')
+      return
+    }
+    setSavingTheme(true)
+    try {
+      const reply = await client.set_theme(theme)
+      if (!reply.ok) throw new Error(reply.error)
+      setDark(reply.theme === 'dark')
+    } catch (error) {
+      toast.error('未能保存主题设置', { description: error instanceof Error ? error.message : String(error) })
+    } finally {
+      setSavingTheme(false)
+    }
+  }
+
+  function showOutput(directory: 'result' | 'root' = 'result') {
     void run(async () => {
-      const reply = await api()?.open_output()
+      const client = api()
+      const reply = await (directory === 'root' ? client?.open_results_directory() : client?.open_output())
       if (!reply) throw new Error('请在桌面程序中打开输出目录。')
       if (!reply.ok) return reply
       const {output_folder, ...updated} = reply
@@ -192,7 +214,6 @@ export function App() {
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark)
-    localStorage.setItem('origin-theme', dark ? 'dark' : 'light')
   }, [dark])
   function importFiles(files: File[]) {
     if (busy || !files.length) return
@@ -322,7 +343,7 @@ export function App() {
     work:['绘图工作台','导入实测数据，选择模板，在 Origin 中查看和编辑绘图结果。'],
     data:['数据浏览','筛选、检查和导出测量数据或逐圈放电汇总。'],
     result:['绘图结果','查看最近生成的图片，或打开可编辑的 Origin 工程。'],
-    settings:['设置','查看版本信息，管理软件更新。'],
+    settings:['设置','打开结果文件夹，查看版本和更新。'],
   }
   return <div className="studio">
     <input ref={filesPicker} type="file" hidden multiple accept=".txt,.csv,.tsv,.xy,.dat,.asc,.mpt,.xls,.xlsx,.nda"
@@ -349,7 +370,7 @@ export function App() {
         <span className="crumb"><span>工作区</span><ChevronRight size={13}/>{description[section][0]}</span>
         <div className="toolbar-actions">
           <Button variant="outline" className="global-search" onClick={() => setPalette(true)}><Search size={15}/><span>全局搜索</span><kbd>Ctrl K</kbd></Button>
-          <Button variant="ghost" size="icon" aria-label={dark?'切换浅色主题':'切换深色主题'} title={dark?'切换浅色主题':'切换深色主题'} onClick={() => setDark(v=>!v)}>{dark?<Sun size={17}/>:<Moon size={17}/>}</Button>
+          <Button variant="ghost" size="icon" aria-label={dark?'切换浅色主题':'切换深色主题'} title={dark?'切换浅色主题':'切换深色主题'} disabled={savingTheme} onClick={()=>void toggleTheme()}>{dark?<Sun size={17}/>:<Moon size={17}/>}</Button>
         </div>
       </header>
       <main className="content" id="studio-drop-target" onDragOver={e => {e.preventDefault(); if (e.dataTransfer.types.includes('Files')) setDragging(true)}}
@@ -360,7 +381,17 @@ export function App() {
             {(section==='work' || section==='data') && <Button onClick={() => void chooseFiles()} disabled={busy}><Upload size={16}/>导入数据<span className="button-shortcut">Ctrl O</span></Button>}
           </div>
           {feedback && <div className="status-error" role="alert"><CircleAlert size={17}/><span>{feedback}</span><Button variant="ghost" size="icon-sm" aria-label="关闭提示" onClick={() => setFeedback('')}><X size={15}/></Button></div>}
-          {section==='settings' && <SoftwareUpdates updates={updates} workspaceBusy={busy} hasData={state.rows.length>0}/>}
+          {section==='settings' && <div className="updates-page">
+            <Card className="updates-card">
+              <div className="updates-heading flex-wrap gap-2">
+                <h2>绘图结果文件夹</h2>
+                <Button variant="outline" size="sm" disabled={loading||!state.results_directory}
+                  onClick={()=>showOutput('root')}><FolderOpen size={16}/>打开文件夹</Button>
+              </div>
+              <p className="break-all text-sm text-muted-foreground">{state.results_directory}</p>
+            </Card>
+            <SoftwareUpdates updates={updates} workspaceBusy={busy} hasData={state.rows.length>0}/>
+          </div>}
           {section==='work' && <div className="workspace-cards">
             <Card className="import-card">
               <div className="card-heading"><span className="tile-icon"><Database size={18}/></span><div><h2>测量数据</h2><p>支持一次导入多份文件</p></div>{state.rows.length>0 && <span className="data-count">{state.rows.length} 组</span>}</div>
@@ -442,7 +473,7 @@ export function App() {
           </Card>}
           {section==='result' && <Card className="result-card">
             <div className="table-bar"><div><h2>最近绘图结果</h2><p>{state.result ? basename(state.result.project) : '完成绘图后，图片和工程会出现在这里。'}</p></div>
-              {state.result && <div className="table-actions"><Button variant="outline" disabled={busy} onClick={showOutput}><FolderOpen size={16}/>输出目录</Button><Button disabled={busy} onClick={()=>void run(()=>api()?.open_origin())}><ExternalLink size={16}/>打开 Origin 编辑</Button></div>}
+              {state.result && <div className="table-actions"><Button variant="outline" disabled={busy} onClick={()=>showOutput()}><FolderOpen size={16}/>输出目录</Button><Button disabled={busy} onClick={()=>void run(()=>api()?.open_origin())}><ExternalLink size={16}/>打开 Origin 编辑</Button></div>}
             </div>
             {state.result && <>
               {state.recent.length > 1 && <label className="graph-select">选择绘图记录
@@ -480,7 +511,7 @@ export function App() {
           <CommandItem onSelect={()=>{setPalette(false);void chooseFiles()}} disabled={busy}><Upload/>导入数据<kbd>Ctrl O</kbd></CommandItem>
           <CommandItem onSelect={()=>{setPalette(false);void draw()}} disabled={!canDraw}><Activity/>按模板绘图<kbd>Ctrl Enter</kbd></CommandItem>
           {nav.map(({id,label,icon:Icon})=><CommandItem key={id} onSelect={()=>changeSection(id)}><Icon/>{label}</CommandItem>)}
-          <CommandItem onSelect={()=>{setDark(v=>!v);setPalette(false)}}>{dark?<Sun/>:<Moon/>}切换主题</CommandItem>
+          <CommandItem disabled={savingTheme} onSelect={()=>{void toggleTheme();setPalette(false)}}>{dark?<Sun/>:<Moon/>}切换主题</CommandItem>
         </CommandGroup>
         <CommandGroup heading="绘图模板">{state.modes.filter(mode=>mode.id!=='custom').map(mode=><CommandItem disabled={busy} key={mode.id} onSelect={()=>{changeSection('work');void setMode(mode.id)}}>{mode.label}</CommandItem>)}</CommandGroup>
         {!!state.rows.length && <CommandGroup heading="数据文件">{state.rows.map(row=><CommandItem key={row.id} value={row.name+' '+row.sheet+' '+row.path+' '+row.id} onSelect={()=>showDetails(row.id)}><FileSpreadsheet/>{row.name} {row.sheet}</CommandItem>)}</CommandGroup>}
@@ -500,29 +531,29 @@ export function App() {
     <Dialog open={showImage && !!state.result?.preview} onOpenChange={setShowImage}>
       <DialogContent className="image-dialog"><DialogHeader><DialogTitle>图片预览</DialogTitle><DialogDescription>{state.result && basename(state.result.image)}</DialogDescription></DialogHeader>
         {state.result && <><ResultContext result={state.result} current={state.result_current}/><div className="preview-image"><img src={state.result.preview} alt="Origin 绘图预览"/></div></>}
-        <div className="dialog-actions"><Button variant="outline" disabled={busy} onClick={showOutput}><FolderOpen size={16}/>输出目录</Button><Button disabled={busy} onClick={()=>void run(()=>api()?.open_origin())}><ExternalLink size={16}/>打开 Origin 编辑</Button></div>
+        <div className="dialog-actions"><Button variant="outline" disabled={busy} onClick={()=>showOutput()}><FolderOpen size={16}/>输出目录</Button><Button disabled={busy} onClick={()=>void run(()=>api()?.open_origin())}><ExternalLink size={16}/>打开 Origin 编辑</Button></div>
       </DialogContent>
     </Dialog>
-    <Dialog open={!!outputFolder && !!state.result} onOpenChange={open=>{if(!open)setOutputFolder(null)}}>
+    <Dialog open={!!outputFolder} onOpenChange={open=>{if(!open)setOutputFolder(null)}}>
       <DialogContent className="output-dialog">
         <DialogHeader>
-          <DialogTitle>输出目录</DialogTitle>
-          <DialogDescription>Windows 未能启动资源管理器。可在这里查看文件，或复制目录路径。</DialogDescription>
+          <DialogTitle>{outputFolder?.files ? '输出目录' : '绘图结果文件夹'}</DialogTitle>
+          <DialogDescription>Windows 未能打开资源管理器。可复制目录路径后打开。</DialogDescription>
         </DialogHeader>
         {outputFolder && <>
           <div className="output-path">
             <Input aria-label="完整输出路径" ref={outputPath} readOnly value={outputFolder.path}/>
             <Button variant="outline" onClick={()=>void copyOutputPath()}><Copy size={15}/>复制路径</Button>
           </div>
-          <ul className="output-files">
+          {!!outputFolder.files?.length && <ul className="output-files">
             {outputFolder.files.map(file=><li key={file.kind}>
               <span><strong>{file.name}</strong><small>{formatNumber.format(Math.ceil(file.size/1024))} KB</small></span>
               {file.kind==='project'
                 ? <Button variant="outline" size="sm" disabled={busy} onClick={()=>void run(()=>api()?.open_origin())}>打开 Origin 编辑</Button>
                 : <Button variant="outline" size="sm" onClick={()=>{setOutputFolder(null);setShowImage(true)}}>图片预览</Button>}
             </li>)}
-          </ul>
-          {!outputFolder.files.length && <p className="text-muted-foreground">当前结果文件已移动或删除。</p>}
+          </ul>}
+          {outputFolder.files?.length===0 && <p className="text-muted-foreground">当前结果文件已移动或删除。</p>}
         </>}
       </DialogContent>
     </Dialog>

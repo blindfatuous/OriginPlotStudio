@@ -91,6 +91,8 @@ try {
 
 ## 使用 GitHub Actions 发布
 
+每次软件版本更新都走本节流程。以 GitHub Releases 中对应版本及资产发布完成作为交付检查。
+
 在 `main` 上提交已审阅的源码、发布配置和本版更新日志，然后推送分支。首次提交仓库内容时，应先用 `git status --short`、`git diff --cached --name-only` 核对进入版本管理的文件。后续只修改版本和日志的示例如下。
 
 ```powershell

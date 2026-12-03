@@ -2,9 +2,7 @@
 from base64 import b64encode
 from io import BytesIO
 import json
-import os
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 from PIL import Image
 
@@ -28,19 +26,6 @@ def read_recent(path):
         return [item for item in data if _valid(item)][:20]
     except (ValueError, OSError):
         return []
-
-
-def write_recent(path, items):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile('w', encoding='utf-8', dir=path.parent, delete=False) as stream:
-        pending = Path(stream.name)
-        try:
-            json.dump(items, stream, ensure_ascii=False)
-            stream.close()
-            os.replace(pending, path)
-        finally:
-            stream.close()
-            pending.unlink(missing_ok=True)
 
 
 def with_preview(item):

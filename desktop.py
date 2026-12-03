@@ -24,7 +24,8 @@ API_METHODS = frozenset({
     'get_state', 'import_uploads', 'retry_import', 'dismiss_import', 'remove_items', 'clear_data',
     'import_template', 'choose_graph', 'set_mode', 'preview_rows', 'set_columns',
     'start_plot', 'plot_plan', 'poll', 'cancel_plot', 'export_rows', 'open_origin', 'open_output',
-    'set_row_mode', 'set_template_source', 'undo_columns', 'select_result',
+    'set_row_mode', 'set_template_source', 'undo_columns', 'select_result', 'set_theme',
+    'open_results_directory',
 })
 UPDATE_METHODS = {
     'update_state': 'get_state', 'update_check': 'check', 'update_download': 'download',
@@ -79,7 +80,10 @@ class DesktopHandler(BaseHTTPRequestHandler):
             self.send_error(HTTPStatus.NOT_FOUND)
             return
         content_type = guess_type(path.name)[0] or 'application/octet-stream'
-        self._reply(content_type, path.read_bytes())
+        body = path.read_bytes()
+        if relative == 'index.html' and self.server.api.theme == 'dark':
+            body = body.replace(b'<html lang="zh-CN">', b'<html lang="zh-CN" class="dark">', 1)
+        self._reply(content_type, body)
 
     def do_POST(self):
         route = self._request_path()

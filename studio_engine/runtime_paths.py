@@ -1,8 +1,22 @@
-"""Writable temporary files for this process and its Origin child process."""
+"""Writable paths and atomic configuration files for the desktop application."""
+import json
 import os
 import tempfile
 from pathlib import Path
 from uuid import uuid4
+
+
+def write_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=path.parent, delete=False) as stream:
+        pending = Path(stream.name)
+        try:
+            json.dump(data, stream, ensure_ascii=False)
+            stream.close()
+            os.replace(pending, path)
+        finally:
+            stream.close()
+            pending.unlink(missing_ok=True)
 
 
 def writable(directory):

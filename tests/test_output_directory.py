@@ -7,6 +7,20 @@ from studio_api import StudioAPI
 
 
 class OutputDirectoryTests(unittest.TestCase):
+    def test_settings_opens_default_directory_without_a_plot(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder) / '绘图结果'
+            api = StudioAPI(directory)
+            self.assertIsNone(api.get_state()['result'])
+            self.assertEqual(api.get_state()['results_directory'], str(directory))
+            self.assertFalse(directory.exists())
+            with patch('studio_api.open_folder') as open_folder:
+                self.assertIsNone(api.open_results_directory()['output_folder'])
+                open_folder.assert_called_once_with(directory)
+            self.assertTrue(directory.is_dir())
+            with patch('studio_api.open_folder', side_effect=PermissionError('拒绝访问')):
+                self.assertEqual(api.open_results_directory()['output_folder'], {'path': str(directory)})
+
     def test_shell_denial_still_returns_saved_files(self):
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder) / '绘图结果'

@@ -39,14 +39,16 @@ export type PlotPlan = {
 }
 export type OutputFolder = {
   path: string
-  files: { kind: 'project' | 'image'; name: string; size: number }[]
+  files?: { kind: 'project' | 'image'; name: string; size: number }[]
 }
+export type Theme = 'light' | 'dark'
 export type Mode = { id: string; label: string }
 export type ImportIssue = {id: string; name: string; error: string}
 export type StudioState = {
   ok: true
   mode: string
   auto_mode: boolean
+  results_directory: string
   import_issues: ImportIssue[]
   modes: Mode[]
   rows: Dataset[]
@@ -114,6 +116,7 @@ type StudioApi = {
   update_set_auto_check(enabled: boolean): Reply<UpdateState>
   update_set_channel(channel: UpdateChannel): Reply<UpdateState>
   get_state(): Reply<StudioState>
+  set_theme(theme: Theme): Reply<{ ok: true; theme: Theme }>
   import_uploads(files: { name: string; data: string; source_path?: string }[]): Reply<StudioState>
   retry_import(id: string, firstRow: number): Reply<StudioState>
   dismiss_import(id: string): Reply<StudioState>
@@ -135,6 +138,7 @@ type StudioApi = {
   export_rows(ids: string[]): Reply<StudioState & { csv: string }>
   open_origin(): Reply<StudioState>
   open_output(): Reply<StudioState & { output_folder: OutputFolder | null }>
+  open_results_directory(): Reply<StudioState & { output_folder: OutputFolder | null }>
 }
 const desktopSession = window.location.hostname === '127.0.0.1'
   ? /^\/([A-Za-z0-9_-]{32})\/index\.html$/.exec(window.location.pathname)?.[1]
@@ -164,6 +168,6 @@ export const modes: Mode[] = [
   { id: 'xrd', label: 'XRD 归一化堆叠' },
 ]
 export const initialState: StudioState = {
-  ok: true, mode: '', auto_mode: true, import_issues: [], modes, rows: [], x_units: [], y_units: [], custom_template: null, custom_graph: null,
+  ok: true, mode: '', auto_mode: true, results_directory: '', import_issues: [], modes, rows: [], x_units: [], y_units: [], custom_template: null, custom_graph: null,
   graphs: [], use_custom_template: false, can_undo_mapping: false, task: null, recent: [], result_current: false, busy: false, status: '等待导入数据', error: null, result: null,
 }
