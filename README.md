@@ -36,14 +36,6 @@ NDA v29 的记录布局和量程换算可查阅 [OpenReadout 格式说明](https
 
 发布版将 `studio_engine\release_templates` 下的合成数据模板打包进 EXE。两个 GCD 选项共用 `GCD2.opj`。开发者本机的 `studio_engine\templates` 是独立的原始模板目录，本地源码运行优先使用它。
 
-| 内置选项 | 模板与图页 |
-| --- | --- |
-| CV 末圈曲线 | `CV1.opj` · Graph2 |
-| 两种 GCD | `GCD2.opj` · Graph1 |
-| 比电容对比 | `不同电流密度GCD比容量对比.opj` · Graph2 |
-| 倍率循环图 | `倍率性能模板.opj` · Graph1 |
-| EIS 阻抗与局部放大 | `800度EIS.opj` · Graph3 |
-| XRD 归一化堆叠 | `XRD堆叠模板.opj` · Graph1 |
 
 内置绑定由 `studio_engine\config.json` 决定。参考 EIS 五色保存在 `studio_engine\curve_styles.py`。已保存的个人模板可通过「浏览 Origin 工程」打开。
 
