@@ -113,6 +113,28 @@ class UpdateManagerTest(TestCase):
                 self.assertEqual(state['phase'], 'error')
                 self.assertFalse(state['can_download'])
 
+    def test_parallel_preferences_merge_and_verified_package_survives_offline_restart(self):
+        first = self.manager()
+        second = self.manager()
+        first.set_channel('beta')
+        second.set_auto_check(False)
+        reopened = self.manager()
+        self.assertEqual(reopened.get_state()['channel'], 'beta')
+        self.assertFalse(reopened.get_state()['auto_check'])
+        self.github.release('1.1.0-beta.1')
+        reopened.check()
+        self.assertEqual(self.settled(reopened)['phase'], 'available')
+        reopened.download()
+        self.assertEqual(self.settled(reopened)['phase'], 'downloaded')
+        offline = self.manager()
+        with patch.object(offline, '_opener', side_effect=URLError('offline')):
+            offline.check()
+            self.assertEqual(self.settled(offline)['phase'], 'downloaded')
+            path = Path(offline.verified_package()['package_path'])
+            path.write_bytes(b'tampered')
+            offline.check()
+            self.assertEqual(self.settled(offline)['phase'], 'error')
+
     def test_signatures_prevent_modified_metadata(self):
         self.github.release('1.1.0')
         manifest = self.github.url('1.1.0', MANIFEST_NAME)

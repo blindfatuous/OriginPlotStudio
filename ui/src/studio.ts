@@ -24,7 +24,7 @@ export type Dataset = {
 }
 export type SavedPlot = {
   id: string; project: string; image: string; time: string; mode: string
-  template: string; graph: string; inputs: string[]
+  template: string; graph: string; inputs: string[]; has_record?: boolean
 }
 export type PlotResult = SavedPlot & { preview: string }
 export type PlotTask = {
@@ -39,17 +39,22 @@ export type PlotPlan = {
 }
 export type OutputFolder = {
   path: string
-  files?: { kind: 'project' | 'image'; name: string; size: number }[]
+  files?: { kind: 'project' | 'image' | 'record'; name: string; size: number }[]
 }
 export type Theme = 'light' | 'dark'
 export type Mode = { id: string; label: string }
 export type ImportIssue = {id: string; name: string; error: string}
+export type OriginStatus = {ok: true; path: string; source: string; status: string; automation: boolean; manual: string}
+export type Preset = {id: string; name: string; count: number}
 export type StudioState = {
   ok: true
   mode: string
   auto_mode: boolean
   results_directory: string
   import_issues: ImportIssue[]
+  import_revisions: {id: string; name: string; results: string[]}[]
+  draft_count: number
+  can_undo_removal: boolean
   modes: Mode[]
   rows: Dataset[]
   x_units: string[]
@@ -117,6 +122,21 @@ type StudioApi = {
   update_set_channel(channel: UpdateChannel): Reply<UpdateState>
   get_state(): Reply<StudioState>
   set_theme(theme: Theme): Reply<{ ok: true; theme: Theme }>
+  origin_status(): Reply<OriginStatus>
+  set_origin_path(path: string): Reply<OriginStatus>
+  launch_origin(): Reply<OriginStatus>
+  import_native_files(paths: string[]): Reply<StudioState>
+  resolve_import_revision(id: string, action: 'replace' | 'keep' | 'dismiss'): Reply<StudioState>
+  restore_draft(): Reply<StudioState>
+  discard_draft(): Reply<StudioState>
+  undo_removal(): Reply<StudioState>
+  export_plot_record(id: string): Reply<{ok: true; record: unknown}>
+  replay_plot(id: string): Reply<StudioState & {plot_ids: string[]}>
+  list_presets(): Reply<{ok: true; presets: Preset[]}>
+  save_preset(id: string, name: string): Reply<{ok: true; presets: Preset[]}>
+  delete_preset(id: string): Reply<{ok: true; presets: Preset[]}>
+  use_preset(id: string, apply?: false): Reply<{ok: true; matching: string[]; issues: string[]}>
+  use_preset(id: string, apply: true): Reply<StudioState & {plot_ids: string[]}>
   import_uploads(files: { name: string; data: string; source_path?: string }[]): Reply<StudioState>
   retry_import(id: string, firstRow: number): Reply<StudioState>
   dismiss_import(id: string): Reply<StudioState>
@@ -168,6 +188,7 @@ export const modes: Mode[] = [
   { id: 'xrd', label: 'XRD 归一化堆叠' },
 ]
 export const initialState: StudioState = {
-  ok: true, mode: '', auto_mode: true, results_directory: '', import_issues: [], modes, rows: [], x_units: [], y_units: [], custom_template: null, custom_graph: null,
+  ok: true, mode: '', auto_mode: true, results_directory: '', import_issues: [], import_revisions: [], draft_count: 0,
+  can_undo_removal: false, modes, rows: [], x_units: [], y_units: [], custom_template: null, custom_graph: null,
   graphs: [], use_custom_template: false, can_undo_mapping: false, task: null, recent: [], result_current: false, busy: false, status: '等待导入数据', error: null, result: null,
 }

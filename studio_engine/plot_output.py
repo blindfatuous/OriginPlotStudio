@@ -16,6 +16,8 @@ from .origin_controller import OriginController, ltquote
 from .plot_inputs import prepare_curves
 from .plot_manager import PlotManager
 from .curve_styles import reference_colors
+from .plot_record import RECORD_NAME, make_record
+from .runtime_paths import write_json
 
 
 @dataclass(frozen=True)
@@ -124,7 +126,7 @@ def verify_graph(c, project, graph, curves, links):
     c.activate(graph,1)
 
 
-def publish_result(project, preview, output, name):
+def publish_result(project, preview, output, name, record=None):
     final = output / (name + '_' + datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
     # Publish files under the output directory's normal permissions rather
     # than moving the restricted working directory into the result location.
@@ -133,6 +135,8 @@ def publish_result(project, preview, output, name):
     try:
         shutil.copyfile(project, pending / project.name)
         shutil.copyfile(preview, pending / preview.name)
+        if record is not None:
+            write_json(pending / RECORD_NAME, record)
         pending.rename(final)
     finally:
         shutil.rmtree(pending, ignore_errors=True)
@@ -167,7 +171,8 @@ def render_plot(entries, kind, template_path=None, template_graph=None, output_r
             report('连接 Origin')
         with (OriginController() if controller is None else nullcontext(controller)) as c:
             report('写入数据并绘制图页')
-            graph, links, _ = PlotManager(c).draw(curves, stage, {
+            manager = PlotManager(c)
+            graph, links, _ = manager.draw(curves, stage, {
                 'template_path':template_path, 'template_graph':template_graph,
             })
             c.activate(graph)
@@ -187,7 +192,9 @@ def render_plot(entries, kind, template_path=None, template_graph=None, output_r
             report('重新打开工程并核对曲线')
             verify_graph(c, project, graph, curves, links)
             c.release_project()
+            record = make_record(kind, graph, entries, curves, manager.template_path,
+                                 bool(template_path), project, preview, c.version)
         report('发布已校验的结果')
-        saved = publish_result(project, preview, output, name)
+        saved = publish_result(project, preview, output, name, record)
         return PlotResult(saved.project, saved.image, graph)
 

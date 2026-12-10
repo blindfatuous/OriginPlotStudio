@@ -98,6 +98,7 @@ class PlotManager:
             path = bootstrap.RESOURCE_ROOT / 'release_templates' / path.name
             inspection = self.release_manifest['templates'].get(kind, {})
         before = sha256(path)
+        self.template_path = path
         work = self.c.load_copy(path, folder)
         if before != inspection.get('sha256'):
             from .template_inspector import inspect_project

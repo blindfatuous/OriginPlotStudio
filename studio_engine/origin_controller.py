@@ -65,7 +65,9 @@ class OriginController:
                 self.close()
             except Exception:
                 logging.warning('Origin cleanup failed after startup error', exc_info=True)
-            raise RuntimeError('无法连接本机 Origin。请先单独打开已安装的 Origin，完成启动对话框后重试绘图。\n' + str(exc)) from exc
+            from .origin_installation import discover_origin
+            raise RuntimeError('无法连接本机 Origin。' + discover_origin().status
+                               + '\n请在「设置 → Origin 安装」检查后重试。\n' + str(exc)) from exc
 
     def _initialize_python_com(self):
         import pythoncom

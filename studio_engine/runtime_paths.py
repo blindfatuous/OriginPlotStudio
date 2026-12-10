@@ -2,8 +2,25 @@
 import json
 import os
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
+
+
+@contextmanager
+def lock_file(path):
+    """Serialize local settings updates across desktop instances."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a+b') as stream:
+        stream.seek(0)
+        if os.name == 'nt':
+            import msvcrt
+            msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(stream, fcntl.LOCK_EX)
+        # Closing the file also releases the lock after an exceptional exit.
+        yield
 
 
 def write_json(path, data):

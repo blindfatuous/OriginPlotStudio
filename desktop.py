@@ -25,7 +25,9 @@ API_METHODS = frozenset({
     'import_template', 'choose_graph', 'set_mode', 'preview_rows', 'set_columns',
     'start_plot', 'plot_plan', 'poll', 'cancel_plot', 'export_rows', 'open_origin', 'open_output',
     'set_row_mode', 'set_template_source', 'undo_columns', 'select_result', 'set_theme',
-    'open_results_directory',
+    'open_results_directory', 'origin_status', 'set_origin_path', 'launch_origin',
+    'import_native_files', 'resolve_import_revision', 'restore_draft', 'discard_draft', 'undo_removal',
+    'export_plot_record', 'replay_plot', 'list_presets', 'save_preset', 'delete_preset', 'use_preset',
 })
 UPDATE_METHODS = {
     'update_state': 'get_state', 'update_check': 'check', 'update_download': 'download',

@@ -181,6 +181,8 @@ def read_text(path, first_row=None):
         except UnicodeDecodeError: continue
     else: raise NeedsInput('无法解码文件，请提供文本编码。')
     lines=text.splitlines()
+    digest = hashlib.sha256(raw).hexdigest()
+    del text, raw
     start, sep, names = _table_layout(lines, first_row)
     if len(set(names)) != len(names):
         names = [f'{v}_{i+1}' for i, v in enumerate(names)]
@@ -192,21 +194,26 @@ def read_text(path, first_row=None):
     mapping = _column_mapping(names)
     numeric_columns = {names.index(col) for role, col in mapping.items() if role in MEASUREMENT_ROLES}
     if rust_core.enabled():
+        rows, source = [], []
         try:
-            table = rust_core.calculate(
-                'table', lines=lines[start:], first_row=start + 1, separator=sep,
-                names=names, numeric_columns=sorted(numeric_columns),
-            )
+            # Bound the size of each JSON transfer to the native reader.
+            numeric_indices = sorted(numeric_columns)
+            for offset in range(start, len(lines), 12_000):
+                table = rust_core.calculate(
+                    'table', lines=lines[offset:offset + 12_000], first_row=offset + 1,
+                    separator=sep, names=names, numeric_columns=numeric_indices,
+                )
+                rows.extend(table['rows'])
+                source.extend(table['source_rows'])
         except ValueError as exc:
             raise DataRegionError(str(exc)) from exc
-        rows, source = table['rows'], table['source_rows']
     else:
         rows, source = _read_records(lines[start:], start + 1, sep, names, numeric_columns)
     if len(rows) < 2:
         raise DataRegionError('所选数据区少于两行测量数据。')
     frame=pd.DataFrame(rows,columns=names)
     frame.insert(0,'source_row',source)
-    meta={'encoding':encoding,'delimiter':sep,'header_text':'\n'.join(lines[:start]),'sha256':hashlib.sha256(raw).hexdigest(),
+    meta={'encoding':encoding,'delimiter':sep,'header_text':'\n'.join(lines[:start]),'sha256':digest,
           'data_start_row':source[0]}
     if first_row is not None:
         meta['confirmed_start_row'] = first_row
@@ -327,7 +334,8 @@ def load_file(path, *, source_path=None, first_row=None):
                                             index=range(sheet['start_row'], sheet['start_row'] + len(sheet['rows'])))
                 for sheet in raw_sheets
             }
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        with path.open('rb') as stream:
+            digest = hashlib.file_digest(stream, 'sha256').hexdigest()
         datasets=[]
         for name,frame in sheets.items():
             frame = frame.replace('', np.nan).dropna(how='all').dropna(axis=1, how='all')
@@ -350,6 +358,10 @@ def load_file(path, *, source_path=None, first_row=None):
         from .exchange_csv import read_exchange
         restored = read_exchange(path)
         if restored is not None:
+            with path.open('rb') as stream:
+                digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+            for dataset in restored:
+                dataset.metadata['sha256'] = digest
             return restored
     ds = read_text(path, first_row)
     ds.metadata.update(origin)

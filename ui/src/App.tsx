@@ -16,6 +16,8 @@ import { api, initialState, type DataPreview, type Dataset, type ImportIssue, ty
 import { fileSources } from './fileSources'
 import { PlotPlanDialog } from './components/PlotPlanDialog'
 import { SoftwareUpdates, useSoftwareUpdates } from './components/SoftwareUpdates'
+import { OriginSetup } from './components/OriginSetup'
+import { BatchPresets } from './components/BatchPresets'
 
 const PlotPreview = lazy(() => import('./components/PlotPreview'))
 const kindNames: Record<string,string> = { cv:'CV', gcd:'GCD', gcd_discharge:'GCD', rate:'倍率', capacitance:'比电容', eis:'EIS', xrd:'XRD' }
@@ -63,6 +65,9 @@ export function App() {
   const [showImage, setShowImage] = useState(false)
   const [outputFolder, setOutputFolder] = useState<OutputFolder | null>(null)
   const [loading, setLoading] = useState(false)
+  const [importProgress, setImportProgress] = useState('')
+  const [presetName, setPresetName] = useState('')
+  const [presetRefresh, setPresetRefresh] = useState(0)
   const [dragging, setDragging] = useState(false)
   const [feedback, setFeedback] = useState('')
   const busyRef = useRef(false)
@@ -223,13 +228,21 @@ export function App() {
       let latest = await client.get_state()
       const errors: string[] = []
       const sources = await fileSources(files)
-      for (const [index, file] of files.entries()) {
-        if (file.size > 40 * 1024 * 1024) {
-          errors.push(file.name + ' 超过 40 MB。可将文件拖到 EXE 图标上导入。')
-          continue
+      try {
+        for (const [index, file] of files.entries()) {
+          setImportProgress('正在处理 ' + (index + 1) + '/' + files.length + ' · ' + file.name)
+          if (/^(?:[a-z]:[\\/]|\\\\)/i.test(sources[index])) {
+            latest = await client.import_native_files([sources[index]])
+          } else if (file.size > 40 * 1024 * 1024) {
+            errors.push(file.name + ' 无法通过当前窗口读取大文件。可将文件拖到 EXE 图标上导入。')
+            continue
+          } else {
+            latest = await client.import_uploads([{name:file.name,data:await dataUrl(file),source_path:sources[index]}])
+          }
+          if (latest.error) errors.push(latest.error)
         }
-        latest = await client.import_uploads([{name:file.name,data:await dataUrl(file),source_path:sources[index]}])
-        if (latest.error) errors.push(latest.error)
+      } finally {
+        setImportProgress('')
       }
       if (errors.length) {
         const state = await client.get_state()
@@ -269,6 +282,48 @@ export function App() {
       setTimeout(() => URL.revokeObjectURL(download), 1000)
       return result
     }, 'CSV 已交给浏览器保存')
+  }
+
+  async function exportRecord(id: string) {
+    try {
+      const reply = await api()?.export_plot_record(id)
+      if (!reply?.ok) throw new Error(reply?.error || '无法读取绘图记录。')
+      const url = URL.createObjectURL(new Blob([JSON.stringify(reply.record, null, 2)], {type:'application/json'}))
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = '绘图记录.json'
+      anchor.click()
+      setTimeout(()=>URL.revokeObjectURL(url), 1000)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  async function savePreset(id: string) {
+    try {
+      const reply = await api()?.save_preset(id, presetName)
+      if (!reply?.ok) throw new Error(reply?.error || '无法保存预设。')
+      setPresetName('')
+      setPresetRefresh(n=>n+1)
+      toast.success('已保存批处理预设')
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  async function openRecipe(id: string, replay: boolean) {
+    let ordered: string[] = []
+    const updated = await run(async () => {
+      const client = api()
+      const reply = await (replay ? client?.replay_plot(id) : client?.use_preset(id,true))
+      if (reply?.ok) ordered = reply.plot_ids
+      if (!reply) throw new Error('无法读取绘图方案。')
+      return reply
+    })
+    if (updated && ordered.length) {
+      const byId = new Map(updated.rows.map(row=>[row.id,row]))
+      setPlotRows(ordered.flatMap(key=>byId.get(key) ?? []))
+    }
   }
 
   const displayed = useMemo(() => {
@@ -382,6 +437,7 @@ export function App() {
           </div>
           {feedback && <div className="status-error" role="alert"><CircleAlert size={17}/><span>{feedback}</span><Button variant="ghost" size="icon-sm" aria-label="关闭提示" onClick={() => setFeedback('')}><X size={15}/></Button></div>}
           {section==='settings' && <div className="updates-page">
+            <OriginSetup busy={busy}/>
             <Card className="updates-card">
               <div className="updates-heading flex-wrap gap-2">
                 <h2>绘图结果文件夹</h2>
@@ -425,7 +481,24 @@ export function App() {
               </div>
             </Card>
           </div>}
+          {section==='work' && <BatchPresets busy={busy} refresh={presetRefresh+state.rows.length} apply={id=>void openRecipe(id,false)}/>}
           {(section==='work' || section==='data') && <Card className="data-card">
+            {state.draft_count > 0 && <div className="table-bar">
+              <p>上次工作区有 {state.draft_count} 项可尝试恢复。</p>
+              <div className="table-actions">
+                <Button variant="outline" size="sm" disabled={busy} onClick={()=>void run(()=>api()?.restore_draft())}>恢复草稿</Button>
+                <Button variant="ghost" size="sm" disabled={busy} onClick={()=>void run(()=>api()?.discard_draft())}>忽略草稿</Button>
+              </div>
+            </div>}
+            {state.import_revisions.map(issue => <div className="table-bar" key={issue.id}>
+              <div><p className="break-all">{issue.name} 内容已更新。</p>
+                {!!issue.results.length && <p>旧结果仍保存于历史：{issue.results.join('、')}</p>}</div>
+              <div className="table-actions">
+                <Button variant="outline" size="sm" disabled={busy} onClick={()=>void run(()=>api()?.resolve_import_revision(issue.id,'replace'))}>替换旧数据</Button>
+                <Button variant="outline" size="sm" disabled={busy} onClick={()=>void run(()=>api()?.resolve_import_revision(issue.id,'keep'))}>保留两版</Button>
+                <Button variant="ghost" size="sm" disabled={busy} onClick={()=>void run(()=>api()?.resolve_import_revision(issue.id,'dismiss'))}>忽略</Button>
+              </div>
+            </div>)}
             {state.import_issues.map(issue => <ImportIssueRow key={issue.id} issue={issue} busy={busy}
               retry={row => void run(() => api()?.retry_import(issue.id,row))}
               dismiss={() => void run(() => api()?.dismiss_import(issue.id))}/>)}
@@ -434,6 +507,8 @@ export function App() {
                 <div className="filter-box"><Search size={15}/><Input value={filter} onChange={event=>{setFilter(event.target.value);setPage(0)}} aria-label="筛选数据" placeholder="筛选数据" disabled={!state.rows.length}/></div>
                 {state.can_undo_mapping && <Button variant="ghost" size="sm" disabled={busy}
                   onClick={()=>void run(()=>api()?.undo_columns(),'已撤销列映射')}><Undo2 size={15}/>撤销列设置</Button>}
+                {state.can_undo_removal && <Button variant="ghost" size="sm" disabled={busy}
+                  onClick={()=>void run(()=>api()?.undo_removal())}><Undo2 size={15}/>撤销移除</Button>}
                 <Button variant="outline" disabled={busy || !(validSelected.length || displayed.length)} onClick={() => downloadRows(validSelected.length ? validSelected : displayed.map(row=>row.id))}><Download size={16}/>导出</Button>
                 <Button variant="outline" disabled={busy || !(state.rows.length || state.import_issues.length)} onClick={() => void clear()}><Trash2 size={15}/>清空</Button>
               </div>
@@ -482,6 +557,14 @@ export function App() {
                 </select>
               </label>}
               <ResultContext result={state.result} current={state.result_current}/>
+              {state.result.has_record && <div className="table-actions">
+                <Button variant="outline" size="sm" disabled={busy} onClick={()=>void exportRecord(state.result!.id)}><Download size={15}/>导出绘图记录</Button>
+                <Button variant="outline" size="sm" disabled={busy} onClick={()=>void openRecipe(state.result!.id,true)}>从原数据复画</Button>
+                <form className="flex flex-wrap items-end gap-2" onSubmit={e=>{e.preventDefault();void savePreset(state.result!.id)}}>
+                  <Input aria-label="预设名称" placeholder="预设名称" maxLength={80} value={presetName} onChange={e=>setPresetName(e.target.value)}/>
+                  <Button type="submit" variant="outline" size="sm" disabled={busy || !presetName.trim()}>保存为预设</Button>
+                </form>
+              </div>}
             </>}
             {!!state.result?.preview && <button className="result-preview" onClick={()=>setShowImage(true)} aria-label="放大预览图"><img src={state.result.preview} alt="Origin 导出的绘图"/><span><ZoomIn size={17}/>放大</span></button>}
             {!state.result?.preview && <div className="table-empty"><div className="empty-icon"><Image size={24}/></div>
@@ -493,7 +576,7 @@ export function App() {
       </main>
       <footer className="footer" role="status">
         <span>{busy?<LoaderCircle size={14} className="animate-spin"/>:<span className="status-dot"/>}
-          {reconnecting ? '正在重新连接工作台…' : state.status || '等待操作'}
+          {reconnecting ? '正在重新连接工作台…' : importProgress || state.status || '等待操作'}
           {state.busy && state.task && ' · 已用 ' + state.task.elapsed + ' 秒'}
         </span>
         {state.busy && state.task && <div className="task-actions">

@@ -149,6 +149,8 @@ def prepare_curves(entries, kind):
                 label += ' / ' + ds.sheet
             if ds.metadata.get('series_keys'):
                 label += ' / ' + ' / '.join(ds.metadata['series_keys'].values())
+            if ds.metadata.get('revision_suffix'):
+                label += ' · ' + ds.metadata['revision_suffix']
             min_points = 1 if kind == 'rate' else 2
             x = _numeric(ds, cols.x, min_points)
             y = _numeric(ds, cols.y, min_points)

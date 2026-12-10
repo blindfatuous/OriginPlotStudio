@@ -1,8 +1,9 @@
 """Background update checks, downloads and verified installer handoff."""
+from base64 import b64decode, b64encode
 from hashlib import sha256
 from pathlib import Path
 from threading import Event, RLock, Thread
-from time import monotonic
+from time import monotonic, time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -15,6 +16,7 @@ from .update_manifest import (
     MANIFEST_NAME, SIGNATURE_NAME, find_asset, parse_version, public_key_from_base64,
     release_asset_url, valid_repository, verified_release,
 )
+from .runtime_paths import lock_file, write_json
 
 
 log = logging.getLogger(__name__)
@@ -24,6 +26,7 @@ _TRUSTED_HOSTS = {
 }
 _ACTIVE = {'checking', 'downloading', 'installing'}
 _CHUNK = 128 * 1024
+_MAX_OFFLINE_AGE = 30 * 24 * 60 * 60
 
 
 def _trusted_url(url):
@@ -90,6 +93,7 @@ class UpdateManager:
         self._message = '本版本未配置更新仓库及签名公钥。'
         self._release = None
         self._staged = None
+        self._receipt_data = None
         self._bytes = 0
         self._speed = 0
         if self._repo and public_key:
@@ -129,37 +133,33 @@ class UpdateManager:
                                   if self._install is None else '',
             }
 
-    def _persist(self, auto_check, channel):
-        self._settings.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=self._settings.parent,
-                                         prefix='.update-settings-', delete=False) as stream:
-            pending = Path(stream.name)
-            try:
-                json.dump({'auto_check': auto_check, 'channel': channel}, stream)
-                stream.close()
-                os.replace(pending, self._settings)
-            finally:
-                stream.close()
-                pending.unlink(missing_ok=True)
-        self._auto_check, self._channel = auto_check, channel
+    def _persist(self, **change):
+        with lock_file(self._settings.with_suffix('.lock')):
+            auto, channel = _settings(self._settings)
+            config = {'auto_check': auto, 'channel': channel, **change}
+            write_json(self._settings, config)
+        self._auto_check = config['auto_check']
+        return config['channel']
 
     def set_auto_check(self, enabled):
         with self._lock:
             if not isinstance(enabled, bool):
                 raise ValueError('自动检查设置必须为开启或关闭。')
-            self._persist(enabled, self._channel)
+            self._persist(auto_check=enabled)
             return self.get_state()
 
     def set_channel(self, channel):
         with self._lock:
             if channel not in {'stable', 'beta'}:
                 raise ValueError('请选择稳定版或测试版更新渠道。')
-            if self._phase not in _ACTIVE and channel != self._channel:
-                self._persist(self._auto_check, channel)
-                self._reset_release()
-                self._set_phase('idle' if self.enabled() else 'unconfigured')
-                if not self.enabled():
-                    self._message = '本版本未配置更新仓库及签名公钥。'
+            if self._phase not in _ACTIVE:
+                channel = self._persist(channel=channel)
+                if channel != self._channel:
+                    self._channel = channel
+                    self._reset_release()
+                    self._set_phase('idle' if self.enabled() else 'unconfigured')
+                    if not self.enabled():
+                        self._message = '本版本未配置更新仓库及签名公钥。'
             return self.get_state()
 
     def _set_phase(self, phase, message='', error=''):
@@ -167,6 +167,7 @@ class UpdateManager:
 
     def _reset_release(self):
         self._release = self._staged = None
+        self._receipt_data = None
         self._bytes = self._speed = 0
 
     def _start(self, phase, target):
@@ -180,7 +181,10 @@ class UpdateManager:
 
     def check(self, automatic=False):
         with self._lock:
-            if not self.enabled() or (automatic and not self._auto_check) or self._phase in _ACTIVE:
+            if not self.enabled() or self._phase in _ACTIVE:
+                return self.get_state()
+            self._auto_check, self._channel = _settings(self._settings)
+            if automatic and not self._auto_check:
                 return self.get_state()
             self._reset_release()
             return self._start('checking', self._check)
@@ -298,12 +302,52 @@ class UpdateManager:
                 digest.update(chunk)
         return digest.hexdigest() == release.sha256
 
+    def _receipt(self):
+        return self._cache / f'verified-{self._channel}.json'
+
+    def _save_receipt(self, record, version, manifest, signature):
+        try:
+            write_json(self._receipt(), {'checked_at': time(), 'version': version,
+                                        'record': {key: record[key] for key in ('tag_name', 'assets', 'published_at')
+                                                   if key in record},
+                                        'manifest': b64encode(manifest).decode('ascii'),
+                                        'signature': b64encode(signature).decode('ascii')})
+        except OSError:
+            log.warning('Verified update metadata could not be cached', exc_info=True)
+
+    def _restore_offline(self):
+        try:
+            with self._receipt().open('rb') as stream:
+                saved = json.loads(stream.read(512 * 1024))
+            if not 0 <= time() - saved['checked_at'] <= _MAX_OFFLINE_AGE:
+                return False
+            version = saved['version']
+            key = parse_version(version)
+            if key <= self._current_key or (not key[3] and self._channel == 'stable'):
+                return False
+            record = saved['record']
+            if record['tag_name'] != 'v' + version:
+                return False
+            release = verified_release(self._repo, record, version, b64decode(saved['manifest'], validate=True),
+                                       b64decode(saved['signature'], validate=True), self._public_key)
+            local = self._cached_file(release)
+            if not self._matches_file(local, release):
+                return False
+        except (KeyError, AttributeError, TypeError, ValueError, OSError):
+            return False
+        with self._lock:
+            self._checkpoint()
+            self._release, self._staged, self._bytes = release, local, release.size
+            self._set_phase('downloaded', '当前无法联网，已重新验签并校验缓存安装包。')
+        return True
+
     def _check(self):
         try:
             candidate = self._candidate()
             if candidate is None or parse_version(candidate[1]) < self._current_key:
                 with self._lock:
                     self._checkpoint()
+                    self._receipt().unlink(missing_ok=True)
                     self._set_phase('current', '已是此更新渠道中的最新版本。')
                 return
             record, version = candidate
@@ -317,6 +361,7 @@ class UpdateManager:
             if parse_version(version) == self._current_key:
                 with self._lock:
                     self._checkpoint()
+                    self._receipt().unlink(missing_ok=True)
                     self._release = release
                     self._set_phase('current', '已是此更新渠道中的最新版本。')
                 return
@@ -324,13 +369,24 @@ class UpdateManager:
             cached = self._matches_file(local, release)
             with self._lock:
                 self._checkpoint()
+                self._receipt_data = (record, version, manifest, signature)
                 self._release = release
                 if cached:
+                    self._save_receipt(*self._receipt_data)
                     self._staged = local
                     self._bytes = release.size
                     self._set_phase('downloaded', '已核对缓存中的安装程序。')
                 else:
                     self._set_phase('available', '发现新版本。')
+        except HTTPError as exc:
+            self._failed(exc)
+        except (URLError, TimeoutError) as exc:
+            try:
+                if self._restore_offline():
+                    return
+            except _Cancelled:
+                pass
+            self._failed(exc)
         except (ValueError, OSError, _Cancelled) as exc:
             self._failed(exc)
         except Exception as exc:
@@ -361,6 +417,8 @@ class UpdateManager:
                     self._staged = destination
                     self._bytes = release.size
                     self._speed = 0
+                    if self._receipt_data:
+                        self._save_receipt(*self._receipt_data)
                     self._set_phase('downloaded', '下载完成，安装程序已通过 SHA256 验证。')
             finally:
                 temp.close()

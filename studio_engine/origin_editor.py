@@ -1,26 +1,21 @@
 """Open the editable result with the locally registered Origin executable."""
 from pathlib import Path
 import os
-import re
 import subprocess
 import sys
 
-from .origin_controller import detect_environment
+from .origin_installation import discover_origin
 
 
-def origin_executable():
-    server = detect_environment().get('origin_server') or ''
-    match = re.match(r'^"([^"]+)"|^(.*?\.exe)(?:\s|$)', os.path.expandvars(server.strip()), re.I)
-    if not match:
-        raise RuntimeError('未找到本机 Origin，请先启动一次已安装的 Origin。')
-    path = Path(match.group(1) or match.group(2))
-    if not path.is_file():
-        raise RuntimeError(f'找不到已注册的 Origin 程序：{path}')
-    return path
+def origin_executable(manual=''):
+    installation = discover_origin(manual)
+    if installation.path is None:
+        raise RuntimeError(installation.status)
+    return installation.path
 
 
-def open_project(path=None):
-    exe = origin_executable()
+def open_project(path=None, *, manual=''):
+    exe = origin_executable(manual)
     args = [str(exe)]
     if path is not None:
         project = Path(path).resolve()
