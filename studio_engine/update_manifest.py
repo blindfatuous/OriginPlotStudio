@@ -81,6 +81,15 @@ def find_asset(record, name):
 
 
 def verified_release(repository, record, version, manifest_bytes, signature_bytes, public_key):
+    release = verified_manifest(repository, record, version, manifest_bytes, signature_bytes, public_key)
+    asset = find_asset(record, release.name)
+    github_digest = asset.get('digest')
+    if asset.get('size') != release.size or github_digest and github_digest != f'sha256:{release.sha256}':
+        raise ValueError('GitHub 文件信息与已签名的清单不一致。')
+    return release
+
+
+def verified_manifest(repository, record, version, manifest_bytes, signature_bytes, public_key):
     """Accept executable metadata only after verification with the bundled public key."""
     try:
         signature = b64decode(signature_bytes.strip(), validate=True)
@@ -103,10 +112,8 @@ def verified_release(repository, record, version, manifest_bytes, signature_byte
             or type(size) is not int or not 0 < size <= INSTALLER_LIMIT
             or not isinstance(notes, str) or len(notes) > 80_000):
         raise ValueError('更新清单中的仓库、平台、版本或安装包信息无效。')
-    asset = find_asset(record, name)
-    github_digest = asset.get('digest')
-    if asset.get('size') != size or github_digest and github_digest != f'sha256:{digest}':
-        raise ValueError('GitHub 文件信息与已签名的清单不一致。')
+    if record['tag_name'] != 'v' + version:
+        raise ValueError('GitHub 发布标签与已签名的版本不一致。')
     return UpdateRelease(
         version, name, release_asset_url(repository, record['tag_name'], name), digest, size,
         notes, record.get('published_at') or '',

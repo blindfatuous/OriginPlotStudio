@@ -5,8 +5,9 @@ from pathlib import Path
 from threading import Event, RLock, Thread
 from time import monotonic, time
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+from xml.etree import ElementTree
 import json
 import logging
 import os
@@ -14,7 +15,7 @@ import tempfile
 
 from .update_manifest import (
     MANIFEST_NAME, SIGNATURE_NAME, find_asset, parse_version, public_key_from_base64,
-    release_asset_url, valid_repository, verified_release,
+    release_asset_url, valid_repository, verified_manifest, verified_release,
 )
 from .runtime_paths import lock_file, write_json
 
@@ -55,8 +56,20 @@ class _Cancelled(Exception):
     pass
 
 
+class _UnpublishedTag(Exception):
+    pass
+
+
+def _rate_limited(exc):
+    return exc.code == 429 or (exc.code == 403 and exc.headers is not None
+                               and (exc.headers.get('X-RateLimit-Remaining') == '0'
+                                    or bool(exc.headers.get('Retry-After'))))
+
+
 def _message(exc):
     if isinstance(exc, HTTPError):
+        if _rate_limited(exc):
+            return 'GitHub 暂时限制了更新请求。请稍后重试。'
         return (f'GitHub 返回 HTTP {exc.code}。'
                 '请确认发布仓库为公开且版本文件已发布，或稍后重试。')
     if isinstance(exc, (URLError, TimeoutError)):
@@ -287,6 +300,73 @@ class UpdateManager:
                 break
         return candidate
 
+    def _feed_records(self):
+        prefix = f'https://github.com/{self._repo}/releases/tag/'
+        payload = self._read(f'https://github.com/{self._repo}/releases.atom', 2 * 1024**2)
+        try:
+            feed = ElementTree.fromstring(payload)
+        except ElementTree.ParseError as exc:
+            raise ValueError('无法读取 GitHub 发布源。') from exc
+        if feed.tag != '{http://www.w3.org/2005/Atom}feed':
+            raise ValueError('无法读取 GitHub 发布源。')
+        versions = {}
+        for entry in feed.findall('{*}entry'):
+            link = entry.find('{*}link')
+            href = link.get('href', '') if link is not None else ''
+            if not href.startswith(prefix):
+                continue
+            tag = unquote(href[len(prefix):])
+            if not tag.startswith('v'):
+                continue
+            try:
+                key = parse_version(tag[1:])
+            except ValueError:
+                continue
+            if self._channel == 'stable' and not key[3]:
+                continue
+            versions[tag] = (key, {'tag_name': tag, 'published_at': entry.findtext('{*}published') or ''})
+        return [item[1] for item in sorted(versions.values(), key=lambda item: item[0], reverse=True)]
+
+    def _load_release(self):
+        try:
+            candidate = self._candidate()
+        except (URLError, TimeoutError) as exc:
+            if isinstance(exc, HTTPError) and not (_rate_limited(exc) or exc.code >= 500):
+                raise
+            # GitHub's public Atom feed is served independently of its REST API.
+            records = self._feed_records()
+            if not records:
+                raise
+            for record in records:
+                version = record['tag_name'][1:]
+                if parse_version(version) < self._current_key:
+                    return None
+                try:
+                    return self._load_manifest(record, version, use_feed=True)
+                except _UnpublishedTag:
+                    continue
+            raise
+        if candidate is not None and parse_version(candidate[1]) >= self._current_key:
+            return self._load_manifest(*candidate)
+        return None
+
+    def _load_manifest(self, record, version, *, use_feed=False):
+        if not use_feed:
+            for filename in (MANIFEST_NAME, SIGNATURE_NAME):
+                find_asset(record, filename)
+        tag = record['tag_name']
+        try:
+            manifest = self._read(release_asset_url(self._repo, tag, MANIFEST_NAME), 256 * 1024)
+        except HTTPError as exc:
+            # The feed can include a Git tag that has no published release.
+            if use_feed and exc.code == 404:
+                raise _UnpublishedTag() from exc
+            raise
+        signature = self._read(release_asset_url(self._repo, tag, SIGNATURE_NAME), 4096)
+        verify = verified_manifest if use_feed else verified_release
+        release = verify(self._repo, record, version, manifest, signature, self._public_key)
+        return release, (record, version, manifest, signature)
+
     def _cached_file(self, release):
         # Content-addressed filenames ensure a republished version never reuses
         # different bytes in a verified download.
@@ -328,8 +408,9 @@ class UpdateManager:
             record = saved['record']
             if record['tag_name'] != 'v' + version:
                 return False
-            release = verified_release(self._repo, record, version, b64decode(saved['manifest'], validate=True),
-                                       b64decode(saved['signature'], validate=True), self._public_key)
+            verify = verified_release if 'assets' in record else verified_manifest
+            release = verify(self._repo, record, version, b64decode(saved['manifest'], validate=True),
+                             b64decode(saved['signature'], validate=True), self._public_key)
             local = self._cached_file(release)
             if not self._matches_file(local, release):
                 return False
@@ -343,22 +424,15 @@ class UpdateManager:
 
     def _check(self):
         try:
-            candidate = self._candidate()
-            if candidate is None or parse_version(candidate[1]) < self._current_key:
+            found = self._load_release()
+            if found is None:
                 with self._lock:
                     self._checkpoint()
                     self._receipt().unlink(missing_ok=True)
                     self._set_phase('current', '已是此更新渠道中的最新版本。')
                 return
-            record, version = candidate
-            for filename in (MANIFEST_NAME, SIGNATURE_NAME):
-                find_asset(record, filename)
-            manifest_url = release_asset_url(self._repo, record['tag_name'], MANIFEST_NAME)
-            signature_url = release_asset_url(self._repo, record['tag_name'], SIGNATURE_NAME)
-            manifest = self._read(manifest_url, 256 * 1024)
-            signature = self._read(signature_url, 4096)
-            release = verified_release(self._repo, record, version, manifest, signature, self._public_key)
-            if parse_version(version) == self._current_key:
+            release, receipt = found
+            if parse_version(release.version) == self._current_key:
                 with self._lock:
                     self._checkpoint()
                     self._receipt().unlink(missing_ok=True)
@@ -369,7 +443,7 @@ class UpdateManager:
             cached = self._matches_file(local, release)
             with self._lock:
                 self._checkpoint()
-                self._receipt_data = (record, version, manifest, signature)
+                self._receipt_data = receipt
                 self._release = release
                 if cached:
                     self._save_receipt(*self._receipt_data)
@@ -379,6 +453,12 @@ class UpdateManager:
                 else:
                     self._set_phase('available', '发现新版本。')
         except HTTPError as exc:
+            if _rate_limited(exc) or exc.code >= 500:
+                try:
+                    if self._restore_offline():
+                        return
+                except _Cancelled:
+                    pass
             self._failed(exc)
         except (URLError, TimeoutError) as exc:
             try:

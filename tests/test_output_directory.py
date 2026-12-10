@@ -1,7 +1,7 @@
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from studio_api import StudioAPI
 
@@ -31,9 +31,12 @@ class OutputDirectoryTests(unittest.TestCase):
             image.write_bytes(b'png')
             api = StudioAPI()
             api._result = {'project': str(project), 'image': str(image)}
-            with patch('studio_api.os.startfile', side_effect=PermissionError('拒绝访问')) as start:
+            failed = Mock()
+            failed.wait.return_value = 0xC0000142
+            with patch('studio_api.os.startfile', side_effect=PermissionError('拒绝访问')) as start, \
+                 patch('studio_engine.origin_editor.subprocess.Popen', return_value=failed):
                 reply = api.open_output()
-            start.assert_called_once_with(directory, 'open')
+            start.assert_called_once_with(directory.resolve(), 'open')
             self.assertTrue(reply['ok'])
             self.assertEqual(reply['output_folder'], {
                 'path': str(directory),
@@ -44,3 +47,16 @@ class OutputDirectoryTests(unittest.TestCase):
             })
             with patch('studio_api.os.startfile'):
                 self.assertIsNone(api.open_output()['output_folder'])
+
+    def test_direct_explorer_is_tried_when_folder_verb_is_denied(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder).resolve()
+            api = StudioAPI(directory)
+            opened = Mock()
+            opened.wait.return_value = 0
+            with patch('studio_api.os.startfile', side_effect=PermissionError), \
+                 patch('studio_engine.origin_editor.subprocess.Popen', return_value=opened) as launch:
+                self.assertIsNone(api.open_results_directory()['output_folder'])
+            command, = launch.call_args.args
+            self.assertEqual(Path(command[0]).name.casefold(), 'explorer.exe')
+            self.assertEqual(Path(command[1]), directory)

@@ -36,9 +36,27 @@ def open_project(path=None, *, manual=''):
 def open_folder(path):
     import pythoncom
 
+    directory = Path(path).resolve(strict=True)
+    if not directory.is_dir():
+        raise NotADirectoryError(str(directory))
     pythoncom.CoInitialize()
     try:
-        os.startfile(path, 'open')
+        try:
+            os.startfile(directory, 'open')
+            return
+        except OSError as association_error:
+            system_root = Path(os.environ['SystemRoot'])
+            explorer = system_root / 'explorer.exe'
+            if not explorer.is_file():
+                raise association_error
     finally:
         pythoncom.CoUninitialize()
+    # The explicit system executable also works when the folder verb is broken.
+    process = subprocess.Popen([str(explorer), str(directory)], cwd=system_root)
+    try:
+        status = process.wait(timeout=.5)
+    except subprocess.TimeoutExpired:
+        return
+    if status:
+        raise OSError(f'资源管理器启动失败（0x{status & 0xffffffff:08X}）。')
 

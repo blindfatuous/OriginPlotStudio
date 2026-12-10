@@ -7,7 +7,7 @@ from threading import Event
 from time import monotonic, sleep
 from unittest import TestCase
 from unittest.mock import patch
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 import json
 
@@ -142,6 +142,53 @@ class UpdateManagerTest(TestCase):
         manager = self.manager()
         manager.check()
         state = self.settled(manager)
+        self.assertEqual(state['phase'], 'error')
+        self.assertIn('签名', state['error'])
+        self.assertFalse(state['can_download'])
+
+    def test_public_feed_keeps_channels_and_skips_unpublished_tags(self):
+        self.github.release('1.1.0')
+        self.github.release('1.2.0-beta.2')
+        feed = f'https://github.com/{self.github.repository}/releases.atom'
+        prefix = f'https://github.com/{self.github.repository}/releases/tag/v'
+        tags = ['1.2.0-beta.3', '1.1.0', '1.2.0-beta.2']
+        atom = ('<feed xmlns="http://www.w3.org/2005/Atom">' +
+                ''.join(f'<entry><link href="{prefix}{tag}"/></entry>' for tag in tags) + '</feed>')
+
+        def opener(url):
+            if url.startswith('https://api.github.com/'):
+                raise HTTPError(url, 403, 'rate limited', {'X-RateLimit-Remaining': '0'}, None)
+            if url == feed:
+                return BytesIO(atom.encode())
+            if url == self.github.url('1.2.0-beta.3', MANIFEST_NAME):
+                raise HTTPError(url, 404, 'not found', {}, None)
+            return self.github(url)
+
+        stable = self.manager()
+        stable._opener = opener
+        stable.check()
+        self.assertEqual(self.settled(stable)['version'], '1.1.0')
+        stable.set_channel('beta')
+        stable.check()
+        self.assertEqual(self.settled(stable)['version'], '1.2.0-beta.2')
+        stable.download()
+        self.assertEqual(self.settled(stable)['phase'], 'downloaded')
+        reopened = self.manager()
+        with patch.object(reopened, '_opener', side_effect=URLError('offline')):
+            reopened.check()
+            self.assertEqual(self.settled(reopened)['phase'], 'downloaded')
+
+    def test_feed_keeps_signature_validation(self):
+        self.github.release('1.1.0')
+        self.github.assets[self.github.url('1.1.0', SIGNATURE_NAME)] = b'independent-tampered-signature'
+        manager = self.manager()
+        manager._opener = lambda url: (
+            BytesIO(f'<feed xmlns="http://www.w3.org/2005/Atom"><entry><link href="https://github.com/'
+                    f'{self.github.repository}/releases/tag/v1.1.0"/></entry></feed>'.encode())
+            if url.endswith('/releases.atom') else self.github(url))
+        with patch.object(manager, '_candidate', side_effect=URLError('REST unavailable')):
+            manager.check()
+            state = self.settled(manager)
         self.assertEqual(state['phase'], 'error')
         self.assertIn('签名', state['error'])
         self.assertFalse(state['can_download'])

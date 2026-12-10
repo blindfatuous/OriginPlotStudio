@@ -59,7 +59,7 @@ internal sealed class WorkbenchWindow : Form
             core.Settings.IsPasswordAutosaveEnabled = false;
             core.Settings.IsGeneralAutofillEnabled = false;
             core.NavigationStarting += (source, e) => e.Cancel = e.Uri != page.AbsoluteUri;
-            core.WebMessageReceived += FileSourcesRequested;
+            core.WebMessageReceived += WebMessageReceived;
             core.NewWindowRequested += (source, e) => e.Handled = true;
             core.NavigationCompleted += (source, e) =>
             {
@@ -87,9 +87,16 @@ internal sealed class WorkbenchWindow : Form
         }
     }
 
-    private void FileSourcesRequested(object sender, CoreWebView2WebMessageReceivedEventArgs args)
+    private void WebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs args)
     {
-        if (args.Source != page.AbsoluteUri || !args.WebMessageAsJson.StartsWith("\"file-sources/", StringComparison.Ordinal))
+        if (args.Source != page.AbsoluteUri)
+            return;
+        if (args.WebMessageAsJson.StartsWith("{", StringComparison.Ordinal))
+        {
+            BrowseOutputFolder(args.WebMessageAsJson);
+            return;
+        }
+        if (!args.WebMessageAsJson.StartsWith("\"file-sources/", StringComparison.Ordinal))
             return;
         string request = args.TryGetWebMessageAsString();
         const string prefix = "file-sources/";
@@ -111,6 +118,46 @@ internal sealed class WorkbenchWindow : Form
         catch (System.Runtime.InteropServices.COMException) { paths.Clear(); }
         var reply = new JavaScriptSerializer().Serialize(new { request, paths });
         view.CoreWebView2.PostWebMessageAsJson(reply);
+    }
+
+    private void BrowseOutputFolder(string message)
+    {
+        var serializer = new JavaScriptSerializer();
+        Dictionary<string, string> input;
+        try { input = serializer.Deserialize<Dictionary<string, string>>(message); }
+        catch (ArgumentException) { return; }
+        catch (InvalidOperationException) { return; }
+        string action, request, folder;
+        Guid id;
+        if (input == null || !input.TryGetValue("action", out action) || action != "browse-output-folder" ||
+            !input.TryGetValue("request", out request) || !Guid.TryParse(request, out id) ||
+            !input.TryGetValue("path", out folder) || string.IsNullOrEmpty(folder) ||
+            !Path.IsPathRooted(folder) || !Directory.Exists(folder))
+            return;
+        view.CoreWebView2.PostWebMessageAsJson(serializer.Serialize(new { request, started = true }));
+        // Show the native dialog after the WebView2 event handler has returned.
+        BeginInvoke(new Action(() =>
+        {
+            bool shown = false;
+            string selected = "";
+            try
+            {
+                using (var browser = new OpenFileDialog())
+                {
+                    browser.Title = "浏览输出文件夹";
+                    browser.InitialDirectory = folder;
+                    browser.RestoreDirectory = true;
+                    browser.Filter = "所有文件 (*.*)|*.*";
+                    if (browser.ShowDialog(this) == DialogResult.OK)
+                        selected = browser.FileName;
+                    shown = true;
+                }
+            }
+            catch (System.ComponentModel.Win32Exception) { }
+            catch (System.Runtime.InteropServices.COMException) { }
+            if (!IsDisposed)
+                view.CoreWebView2.PostWebMessageAsJson(serializer.Serialize(new { request, shown, selected }));
+        }));
     }
 
     private void StartFailed(string reason)

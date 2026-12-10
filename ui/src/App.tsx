@@ -13,7 +13,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { api, initialState, type DataPreview, type Dataset, type ImportIssue, type OutputFolder, type StudioState } from './studio'
-import { fileSources } from './fileSources'
+import { browseOutputFolder, fileSources } from './fileSources'
 import { PlotPlanDialog } from './components/PlotPlanDialog'
 import { SoftwareUpdates, useSoftwareUpdates } from './components/SoftwareUpdates'
 import { OriginSetup } from './components/OriginSetup'
@@ -150,10 +150,22 @@ export function App() {
       const {output_folder, ...updated} = reply
       if (output_folder) {
         setShowImage(false)
-        setOutputFolder(output_folder)
+        void browseFolder(output_folder, updated.result)
       }
       return updated
     })
+  }
+
+  async function browseFolder(folder: OutputFolder, result = state.result) {
+    const answer = await browseOutputFolder(folder.path)
+    setOutputFolder(answer.shown ? null : folder)
+    if (!result || !answer.selected) return
+    const selected = answer.selected.toLowerCase()
+    if (selected === result.project.toLowerCase()) void run(()=>api()?.open_origin())
+    else if (selected === result.image.toLowerCase()) setShowImage(true)
+    else if (result.has_record && selected === (folder.path + '\\plot-record.json').toLowerCase()) {
+      void exportRecord(result.id)
+    }
   }
 
   async function copyOutputPath() {
@@ -621,11 +633,12 @@ export function App() {
       <DialogContent className="output-dialog">
         <DialogHeader>
           <DialogTitle>{outputFolder?.files ? '输出目录' : '绘图结果文件夹'}</DialogTitle>
-          <DialogDescription>Windows 未能打开资源管理器。可复制目录路径后打开。</DialogDescription>
+          <DialogDescription>可直接重试打开文件夹，或使用下面的文件入口。</DialogDescription>
         </DialogHeader>
         {outputFolder && <>
           <div className="output-path">
             <Input aria-label="完整输出路径" ref={outputPath} readOnly value={outputFolder.path}/>
+            <Button variant="outline" onClick={()=>void browseFolder(outputFolder)}><FolderOpen size={15}/>打开文件夹</Button>
             <Button variant="outline" onClick={()=>void copyOutputPath()}><Copy size={15}/>复制路径</Button>
           </div>
           {!!outputFolder.files?.length && <ul className="output-files">
@@ -633,7 +646,10 @@ export function App() {
               <span><strong>{file.name}</strong><small>{formatNumber.format(Math.ceil(file.size/1024))} KB</small></span>
               {file.kind==='project'
                 ? <Button variant="outline" size="sm" disabled={busy} onClick={()=>void run(()=>api()?.open_origin())}>打开 Origin 编辑</Button>
-                : <Button variant="outline" size="sm" onClick={()=>{setOutputFolder(null);setShowImage(true)}}>图片预览</Button>}
+                : file.kind==='image'
+                  ? <Button variant="outline" size="sm" onClick={()=>{setOutputFolder(null);setShowImage(true)}}>图片预览</Button>
+                  : <Button variant="outline" size="sm" disabled={!state.result?.has_record}
+                      onClick={()=>state.result && void exportRecord(state.result.id)}>导出记录</Button>}
             </li>)}
           </ul>}
           {outputFolder.files?.length===0 && <p className="text-muted-foreground">当前结果文件已移动或删除。</p>}
