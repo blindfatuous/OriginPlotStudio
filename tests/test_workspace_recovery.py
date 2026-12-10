@@ -73,13 +73,13 @@ class WorkspaceRecoveryTest(TestCase):
         app = self.root / '自定义目录' / 'Origin64.exe'
         app.parent.mkdir()
         app.touch()
-        self.assertEqual(executable(f'"{app}" /Embedding'), app)
-        self.assertEqual(executable(f'{app},0'), app)
+        self.assertTrue(executable(f'"{app}" /Embedding').samefile(app))
+        self.assertTrue(executable(f'{app},0').samefile(app))
         with patch('studio_engine.origin_installation.rust_core.enabled', return_value=False), \
              patch('studio_engine.origin_installation._registered', return_value=app):
             found = discover_origin()
-            self.assertEqual(found.automation, app)
+            self.assertTrue(found.automation.samefile(app))
         with patch('studio_engine.origin_installation.rust_core.enabled', return_value=False), \
              patch('studio_engine.origin_installation._registered', return_value=None):
-            self.assertEqual(discover_origin(str(app)).path, app)
+            self.assertTrue(discover_origin(str(app)).path.samefile(app))
             self.assertIsNone(discover_origin(str(app)).automation)
