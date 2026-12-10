@@ -1,6 +1,7 @@
 """Editable Nyquist inset, with collision checks against entire line segments."""
 import math
 import numpy as np
+from . import rust_core
 from .data_importer import NeedsInput
 
 
@@ -30,6 +31,11 @@ def intersects(a,b):return a[0]<=b[2] and a[2]>=b[0] and a[1]<=b[3] and a[3]>=b[
 
 
 def choose_placement(curves,limits,legend_rect=None):
+    if rust_core.enabled():
+        return rust_core.calculate(
+            'inset_placement', curves=[{'x': p['x'].tolist(), 'y': p['y'].tolist()} for p in curves],
+            limits=list(limits), legend=legend_rect,
+        )
     xf,xt,yf,yt=limits
     normalized=[((p['x']-xf)/(xt-xf),(p['y']-yf)/(yt-yf)) for p in curves]
     # Reserve room for tick labels, axis titles and a gap around the whole inset.
@@ -61,6 +67,10 @@ def tick_step(target):
 
 def equal_scale_axes(x, y, aspect, *, full=False):
     """One ohm has the same physical length along both linear axes."""
+    if rust_core.enabled():
+        axes = rust_core.calculate('equal_scale', x=np.asarray(x).tolist(), y=np.asarray(y).tolist(),
+                                    aspect=aspect, full=full)
+        return {name: tuple(axis) for name, axis in axes.items()}
     xmin, xmax = float(min(x)), float(max(x))
     ymin, ymax = float(min(y)), float(max(y))
     if full:
@@ -92,6 +102,11 @@ def high_frequency_rows(curves):
     frequencies = [p.get('frequency_hz') for p in curves]
     if any(f is None for f in frequencies):
         return None, None
+    if rust_core.enabled():
+        rows, band = rust_core.calculate('frequency_window', curves=[
+            {'x': [], 'y': [], 'frequency_hz': frequency.tolist()} for frequency in frequencies
+        ])
+        return (None if rows is None else [np.asarray(indices) for indices in rows]), band
     upper = min(float(max(f)) for f in frequencies)
     lower = max(max(float(min(f)) for f in frequencies), upper / 1000)
     if lower >= upper:

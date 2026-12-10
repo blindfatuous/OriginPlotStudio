@@ -7,6 +7,7 @@ import pandas as pd
 from NewareNDA.dicts import multiplier_dict
 
 from .data_importer import Dataset, NeedsInput
+from . import rust_core
 
 
 CYCLE = '循环序号'
@@ -85,8 +86,7 @@ def _summarize_step(points, cycle):
     }
 
 
-def load_cycles(path, source):
-    raw = path.read_bytes()
+def _summarize(raw):
     points, endpoints = _records(raw)
     mass = unpack_from('<I', raw, 152)[0] / 1000  # header µg to mg
     # Instrument loop counters can repeat at a program boundary. Count real
@@ -121,6 +121,25 @@ def load_cycles(path, source):
         notices.append('文件末尾的充电尚未配对到放电。')
     if not rows:
         raise NeedsInput('未找到可核对的完整充电—恒流放电循环。' + ''.join(notices))
+    return rows, mass, len(points), notices
+
+
+def load_cycles(path, source):
+    raw = path.read_bytes()
+    if rust_core.enabled():
+        try:
+            summary = rust_core.read_nda(raw)
+        except ValueError as exc:
+            raise NeedsInput(str(exc)) from exc
+        rows = [
+            {CYCLE: row['index'], CAPACITY: row['capacity_mah'], CURRENT: row['current_ma'],
+             DURATION: row['duration_s'], DEVICE_CYCLE: row['device_cycle'], STEP: row['step'],
+             FIRST: row['first_record'], LAST: row['last_record']}
+            for row in summary['cycles']
+        ]
+        mass, count, notices = summary['mass_mg'], summary['record_count'], summary['notices']
+    else:
+        rows, mass, count, notices = _summarize(raw)
     frame = pd.DataFrame(rows)
     mapping = {'cycle': CYCLE, 'rate_value': CAPACITY, 'rate_current': CURRENT}
     if mass:
@@ -130,7 +149,7 @@ def load_cycles(path, source):
         mapping.update(rate_value=SPECIFIC, current_density=DENSITY)
     frame.insert(0, 'source_row', frame[LAST])
     mass_note = f'文件记录的活性物质质量为 {mass:g} mg。' if mass else '文件未记录活性物质质量，按 mAh 和 mA 显示。'
-    detail = f'{len(points)} 条测量记录，{len(frame)} 次配对放电。{mass_note}' + ''.join(notices)
+    detail = f'{count} 条测量记录，{len(frame)} 次配对放电。{mass_note}' + ''.join(notices)
     available_y = {SPECIFIC: 'mAh/g', CAPACITY: 'mAh'} if mass else {CAPACITY: 'mAh'}
     meta = {**source, 'format': 'neware-nda-29', 'rate_axes': {'x': CYCLE, 'y': available_y},
             'sha256': sha256(raw).hexdigest(),

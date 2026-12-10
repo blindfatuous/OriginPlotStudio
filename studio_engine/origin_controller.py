@@ -1,5 +1,6 @@
 """Origin automation. Dedicated instances protect the user's active session."""
 from . import bootstrap
+from . import rust_core
 from pathlib import Path
 import shutil, hashlib, json, logging, math, re
 from time import monotonic, sleep
@@ -15,28 +16,43 @@ def ltquote(value):
 
 class OriginController:
     def __init__(self, visible=False):
-        import pythoncom, pywintypes, win32com.client
-
-        pythoncom.CoInitialize()
         self.app = self.op = None
         self.closed = False
+        self._python_com = False
         try:
             started = monotonic()
+            use_rust = rust_core.enabled()
+            if use_rust:
+                connect = rust_core.OriginDispatch.start
+            else:
+                import win32com.client
+
+                self._initialize_python_com()
+
+                def connect():
+                    return win32com.client.DispatchEx('Origin.Application')
+
             try:
-                self.app = win32com.client.DispatchEx('Origin.Application')
-            except pywintypes.com_error as exc:
-                if exc.hresult != -2146959355 or monotonic() - started > 10:
+                self.app = connect()
+            except Exception as exc:
+                closing_server = getattr(exc, 'hresult', None) == -2146959355 or '0x80080005' in str(exc)
+                if not closing_server or monotonic() - started > 10:
                     raise
                 # A just-closed Origin server can still be releasing registration.
                 sleep(0.8)
-                self.app = win32com.client.DispatchEx('Origin.Application')
-            self.app._FlagAsMethod('Execute','Load','Save','Exit','NewProject','PutWorksheet','GetWorksheet','FindWorksheet')
+                self.app = connect()
+            if not use_rust:
+                self.app._FlagAsMethod('Execute','Load','Save','Exit','NewProject','PutWorksheet','GetWorksheet','FindWorksheet')
             self.app.Visible = int(visible)
             self.version = float(self.app.LTVar('@V'))
-            self.backend = 'COM/LabTalk (Origin 2017 compatibility)'
+            self.backend = 'Rust COM/LabTalk' if use_rust else 'COM/LabTalk (Origin 2017 compatibility)'
             if self.version >= 9.8:
                 self.app.Exit()
+                if use_rust:
+                    self.app.close()
                 self.app = None
+                if use_rust:
+                    self._initialize_python_com()
                 import originpro as op
                 self.op = op
                 op.set_show(visible)
@@ -50,6 +66,12 @@ class OriginController:
             except Exception:
                 logging.warning('Origin cleanup failed after startup error', exc_info=True)
             raise RuntimeError('无法连接本机 Origin。请先单独打开已安装的 Origin，完成启动对话框后重试绘图。\n' + str(exc)) from exc
+
+    def _initialize_python_com(self):
+        import pythoncom
+
+        pythoncom.CoInitialize()
+        self._python_com = True
 
     def execute(self, code):
         logging.info('LabTalk: %s', code)
@@ -73,6 +95,8 @@ class OriginController:
 
     def set_string(self,name,value):
         if self.op:self.op.set_lt_str(name,str(value))
+        elif isinstance(self.app, rust_core.OriginDispatch):
+            self.app.set_indexed('LTStr', name, str(value))
         else:
             import pythoncom
             dispid=self.app._oleobj_.GetIDsOfNames('LTStr')
@@ -153,18 +177,24 @@ class OriginController:
     def close(self):
         if self.closed:
             return
-        import pythoncom
 
         try:
             if self.op:
                 self.op.exit()
             elif self.app:
-                self.app.IsModified = False
-                self.app.Exit()
+                try:
+                    self.app.IsModified = False
+                    self.app.Exit()
+                finally:
+                    if isinstance(self.app, rust_core.OriginDispatch):
+                        self.app.close()
         finally:
             self.app = self.op = None
             self.closed = True
-            pythoncom.CoUninitialize()
+            if self._python_com:
+                import pythoncom
+
+                pythoncom.CoUninitialize()
 
     def __enter__(self): return self
     def __exit__(self, exc_type, exc, trace):

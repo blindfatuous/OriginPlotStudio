@@ -57,7 +57,7 @@
 
 ## 在本机复现 Windows 构建
 
-开发环境使用 64 位 Windows、Python 3.12、Node.js 24、pnpm 和 Windows .NET Framework x64 编译器。下列步骤从项目根目录生成便携 EXE 和安装包。普通构建使用已提交的合成模板，绘图和用户界面实机验收另需本机 Origin 和 WebView2 Runtime。
+开发环境使用 64 位 Windows、Rust stable 的 x64 MSVC 工具链、Python 3.12、Node.js 24、pnpm 和 Windows .NET Framework x64 编译器。下列步骤从项目根目录生成便携 EXE 和安装包。普通构建使用已提交的合成模板，绘图和用户界面实机验收另需本机 Origin 和 WebView2 Runtime。
 
 ```powershell
 py -3.12 -m venv .venv
@@ -66,12 +66,18 @@ pnpm --dir ui install --frozen-lockfile
 pnpm --dir ui build
 .\native\build.ps1
 .\packaging\build_update_helper.ps1
+rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
+cargo +stable test --locked --manifest-path rust-core/Cargo.toml --target x86_64-pc-windows-msvc
+cargo +stable build --locked --release --manifest-path rust-core/Cargo.toml --target x86_64-pc-windows-msvc
+$env:ORIGIN_STUDIO_RUST_CORE = (Resolve-Path 'rust-core/target/x86_64-pc-windows-msvc/release/origin_studio_core.dll').Path
 .\.venv\Scripts\python.exe -m unittest discover -s tests -q
 .\.venv\Scripts\python.exe -m PyInstaller --noconfirm OriginPlotStudio.spec
 .\packaging\build_installer.ps1
 ```
 
 `dist/OriginPlotStudio.exe` 是便携程序。默认安装包产物在 `release-dist/OriginPlotStudio-<版本>-x64.exe`。安装包脚本检查 EXE 内嵌的版本号，并获取和校验固定版本的 Inno Setup 编译器。原生窗口构建脚本同样校验 WebView2 SDK 下载内容。
+
+`ORIGIN_STUDIO_RUST_CORE` 用于从源码测试和打包时选择计算库。打包程序包含 DLL，用户启动前无需配置环境变量。用 Rust 计算库实机验收时，可运行 `.\.venv\Scripts\python.exe scripts/verify-release-templates.py build/release-qa`，核对七种内置模式的 Origin 工程与 PNG。
 
 如需在维护机演练清单签名，可在本机安装包构建成功后执行以下命令。脚本核对标签、仓库地址及公私钥是否匹配，读取已生成安装包的字节数和 SHA-256，随后在同一目录写入清单和签名。命令只生成本地文件。
 

@@ -5,6 +5,7 @@ import numpy as np
 
 from .data_importer import NeedsInput, grouping_values
 from .electrochem_analysis import turning_points
+from . import rust_core
 
 
 def _sweeps(ds, time):
@@ -82,6 +83,16 @@ def _marked_interval(v, phase, low, high, only_discharge):
 
 
 def select_gcd(ds, time, voltage, only_discharge):
+    if rust_core.enabled():
+        phase = _step_phases(ds)
+        try:
+            start, stop = rust_core.calculate(
+                'gcd', voltage=voltage.tolist(), time=time.tolist(), discharge_only=only_discharge,
+                phases=phase.tolist() if phase is not None else None, scan=rust_core.scan_parameters(ds),
+            )
+        except ValueError as exc:
+            raise NeedsInput(f'{ds.path.name} {exc}', ds) from exc
+        return slice(start, stop)
     low = ds.metadata.get('low_voltage_V', float(np.min(voltage)))
     high = ds.metadata.get('high_voltage_V', float(np.max(voltage)))
     if high <= low:

@@ -3,6 +3,7 @@ import numpy as np
 
 from .data_importer import NeedsInput, numeric_series
 from .units import CAPACITY, SPECIFIC_CAPACITY, CURRENT_DENSITY, SCALE, declared_unit
+from . import rust_core
 
 
 def rate_title(unit):
@@ -14,7 +15,8 @@ def rate_title(unit):
 
 
 def prepare_rate(ds, x, y, y_unit, label):
-    if np.any(x < 0) or np.any(x != np.floor(x)) or np.any(np.diff(x) <= 0):
+    use_rust = rust_core.enabled()
+    if not use_rust and (np.any(x < 0) or np.any(x != np.floor(x)) or np.any(np.diff(x) <= 0)):
         raise NeedsInput('倍率循环图每个样品每圈需要一个数值，循环序号须为递增的非负整数。可导入新威 NDA 或逐圈汇总表。')
     analysis = {}
     current_col = ds.mapping.get('current_density') or ds.mapping.get('rate_current')
@@ -29,16 +31,34 @@ def prepare_rate(ds, x, y, y_unit, label):
         # A new program step is a boundary even for two very close currents.
         # Within the same step allow 1% measurement jitter relative to its start.
         steps = ds.frame['放电工步号'].to_numpy() if '放电工步号' in ds.frame else None
-        starts = [0]
-        for i in range(1, len(values)):
-            changed_step = steps is not None and steps[i] != steps[i-1]
-            if changed_step or abs(values[i] - values[starts[-1]]) > .01 * values[starts[-1]]:
-                starts.append(i)
-        bounds = zip(starts, starts[1:] + [len(x)])
         analysis['stage_unit'] = unit
-        analysis['stages'] = [(int(x[a]), int(x[b-1]), float(np.median(values[a:b]))) for a, b in bounds]
+        if use_rust:
+            analysis['stages'] = _rust_stages(x, values, steps)
+        else:
+            starts = [0]
+            for i in range(1, len(values)):
+                changed_step = steps is not None and steps[i] != steps[i-1]
+                if changed_step or abs(values[i] - values[starts[-1]]) > .01 * values[starts[-1]]:
+                    starts.append(i)
+            bounds = zip(starts, starts[1:] + [len(x)])
+            analysis['stages'] = [(int(x[a]), int(x[b-1]), float(np.median(values[a:b]))) for a, b in bounds]
+    elif use_rust:
+        _rust_stages(x)
     return {'kind':'rate', 'x':x, 'y':y, 'x_title':'Cycle number', 'y_title':rate_title(y_unit),
             'label':label, 'dataset':ds, 'analysis':analysis}
+
+
+def _rust_stages(x, values=None, steps=None):
+    step_ids = None if steps is None else [
+        {'missing_step_at': i} if isinstance(step, float) and np.isnan(step) else step
+        for i, step in enumerate(steps.tolist())
+    ]
+    try:
+        stages = rust_core.calculate('rate', cycles=x.tolist(), current=values.tolist() if values is not None else None,
+                                     steps=step_ids)
+    except ValueError as exc:
+        raise NeedsInput(str(exc)) from exc
+    return [tuple(stage) for stage in stages]
 
 
 def shared_stages(curves):

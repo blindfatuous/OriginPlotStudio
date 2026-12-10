@@ -31,6 +31,17 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
+      - name: Build and test Rust core
+        run: |
+          $target = 'x86_64-pc-windows-msvc'
+          rustup toolchain install stable --profile minimal --target $target
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo +stable test --locked --manifest-path rust-core/Cargo.toml --target $target
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo +stable build --locked --release --manifest-path rust-core/Cargo.toml --target $target
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $dll = (Resolve-Path "rust-core/target/$target/release/origin_studio_core.dll").Path
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "ORIGIN_STUDIO_RUST_CORE=$dll" -Encoding utf8
       - name: Install dependencies
         run: |
           python -m pip install -r requirements.txt
@@ -40,6 +51,8 @@ jobs:
           pnpm --dir ui install --frozen-lockfile
       - name: Validate version and run tests
         run: |
+          python -c "from studio_engine.rust_core import enabled; assert enabled()"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -q
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $version = (Get-Content version.json -Raw -Encoding UTF8 | ConvertFrom-Json).version

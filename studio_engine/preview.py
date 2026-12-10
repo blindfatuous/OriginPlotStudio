@@ -2,6 +2,7 @@
 import numpy as np
 
 from .curve_styles import reference_colors
+from . import rust_core
 
 POINT_BUDGET = 3000
 
@@ -10,6 +11,8 @@ def extrema_indices(x, y, limit=POINT_BUDGET):
     n = len(x)
     if n <= limit:
         return np.arange(n)
+    if limit >= 6 and rust_core.enabled():
+        return np.asarray(rust_core.calculate('preview', x=x.tolist(), y=y.tolist(), limit=limit))
     # Bucket in acquisition order, never sort by potential on a CV return sweep.
     bins = max(1, (limit - 2) // 4)
     edges = np.linspace(0, n, bins + 1, dtype=int)

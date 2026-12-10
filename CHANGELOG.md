@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+- 迁移版使用 Rust 处理文本数据行、常见 Excel 表格及新威 NDA v29 记录。Excel 日期和其他边界格式沿用现有兼容读取路径。
+- CV 末圈、两种 GCD 曲线、倍率阶段、EIS 坐标与内嵌图位置、XRD 归一化及预览抽样由 Rust 计算。
+- Origin 2017C 的 COM 会话、工作表读写和 LabTalk 调用接入 Rust。较新版本继续使用现有 OriginPro 适配器。Windows 构建流程包含 Rust 测试和 DLL 打包。
+
 ## [1.1.0] - 2026-12-03
 
 ### 工作台

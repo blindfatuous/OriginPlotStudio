@@ -1,5 +1,6 @@
 """Conservative text/Excel importer. Never drops malformed measurement rows."""
 from . import bootstrap
+from . import rust_core
 from .units import CAPACITY, SPECIFIC_CAPACITY, IMPEDANCE, SCALE, UNITS, declared_unit
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -190,24 +191,17 @@ def read_text(path, first_row=None):
         names[names.index('source_row')] = alternate
     mapping = _column_mapping(names)
     numeric_columns = {names.index(col) for role, col in mapping.items() if role in MEASUREMENT_ROLES}
-    rows = []
-    source = []
-    for i,line in enumerate(lines[start:],start+1):
-        if not line.strip(): continue
-        vals = [v.strip() for v in _tokens(line, sep)]
-        if len(vals) != len(names):
-            raise DataRegionError(f'原始第 {i} 行有 {len(vals)} 列，表头有 {len(names)} 列。')
-        for j in numeric_columns:
-            converted = _number(vals[j])
-            if converted is None:
-                raise DataRegionError(f'原始第 {i} 行「{names[j]}」的值 {vals[j]!r} 不是有限数值。')
-            vals[j] = converted
-        if len(numeric_columns) < 2:
-            other_numbers = sum(_number(v) is not None for j, v in enumerate(vals) if j not in numeric_columns)
-            if other_numbers + len(numeric_columns) < 2:
-                raise DataRegionError(f'原始第 {i} 行缺少两个有效测量数值。')
-        rows.append(vals)
-        source.append(i)
+    if rust_core.enabled():
+        try:
+            table = rust_core.calculate(
+                'table', lines=lines[start:], first_row=start + 1, separator=sep,
+                names=names, numeric_columns=sorted(numeric_columns),
+            )
+        except ValueError as exc:
+            raise DataRegionError(str(exc)) from exc
+        rows, source = table['rows'], table['source_rows']
+    else:
+        rows, source = _read_records(lines[start:], start + 1, sep, names, numeric_columns)
     if len(rows) < 2:
         raise DataRegionError('所选数据区少于两行测量数据。')
     frame=pd.DataFrame(rows,columns=names)
@@ -227,6 +221,28 @@ def read_text(path, first_row=None):
         if m: meta[key]=float(m.group(1))
     # File names such as GCD1 are NOT treated as current density evidence.
     return Dataset(path,frame,meta)
+
+
+def _read_records(lines, first_row, sep, names, numeric_columns):
+    rows = []
+    source = []
+    for i,line in enumerate(lines, first_row):
+        if not line.strip(): continue
+        vals = [v.strip() for v in _tokens(line, sep)]
+        if len(vals) != len(names):
+            raise DataRegionError(f'原始第 {i} 行有 {len(vals)} 列，表头有 {len(names)} 列。')
+        for j in numeric_columns:
+            converted = _number(vals[j])
+            if converted is None:
+                raise DataRegionError(f'原始第 {i} 行「{names[j]}」的值 {vals[j]!r} 不是有限数值。')
+            vals[j] = converted
+        if len(numeric_columns) < 2:
+            other_numbers = sum(_number(v) is not None for j, v in enumerate(vals) if j not in numeric_columns)
+            if other_numbers + len(numeric_columns) < 2:
+                raise DataRegionError(f'原始第 {i} 行缺少两个有效测量数值。')
+        rows.append(vals)
+        source.append(i)
+    return rows, source
 
 def _electrochemical_method(ds, mapping):
     if 'potential' not in mapping:
@@ -301,8 +317,17 @@ def load_file(path, *, source_path=None, first_row=None):
         from .neware_rate import load_cycles
         return [load_cycles(path, origin)]
     if path.suffix.lower() in ['.xlsx','.xls']:
-        try: sheets=pd.read_excel(path,sheet_name=None,header=None,dtype=object,keep_default_na=False)
-        except ImportError as e: raise NeedsInput('读取 XLS 需要 xlrd；可另存为 XLSX。') from e
+        raw_sheets = rust_core.calculate('workbook', path=str(path)) if rust_core.enabled() else None
+        if raw_sheets is None:
+            try: sheets=pd.read_excel(path,sheet_name=None,header=None,dtype=object,keep_default_na=False)
+            except ImportError as e: raise NeedsInput('读取 XLS 需要 xlrd；可另存为 XLSX。') from e
+        else:
+            sheets = {
+                sheet['name']: pd.DataFrame(sheet['rows'], dtype=object,
+                                            index=range(sheet['start_row'], sheet['start_row'] + len(sheet['rows'])))
+                for sheet in raw_sheets
+            }
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
         datasets=[]
         for name,frame in sheets.items():
             frame = frame.replace('', np.nan).dropna(how='all').dropna(axis=1, how='all')
@@ -319,7 +344,7 @@ def load_file(path, *, source_path=None, first_row=None):
             frame.columns = names
             frame.insert(0, 'source_row', frame.index.to_numpy()+1)
             frame = frame.reset_index(drop=True)
-            datasets.append(infer(Dataset(path,frame,{**origin, 'sha256':hashlib.sha256(path.read_bytes()).hexdigest()},sheet=name)))
+            datasets.append(infer(Dataset(path,frame,{**origin, 'sha256':digest},sheet=name)))
         return datasets
     if path.suffix.lower() == '.csv' and first_row is None:
         from .exchange_csv import read_exchange

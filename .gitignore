@@ -8,6 +8,7 @@ packaging/bin/
 packaging/bin/
 build/
 dist/
+/rust-core/target/
 OriginPlotStudioData/
 output/
 pip-*/

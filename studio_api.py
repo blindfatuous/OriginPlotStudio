@@ -14,6 +14,7 @@ import tempfile
 import time
 
 from studio_engine.bootstrap import ROOT
+from studio_engine import rust_core
 from studio_engine.data_importer import DataRegionError, SUPPORTED, load_file
 from studio_engine.origin_controller import OriginController
 from studio_engine.origin_editor import open_folder, open_project
@@ -200,6 +201,7 @@ class StudioAPI:
         return {
             'ok': True, 'mode': self._mode, 'auto_mode': not self._explicit_mode,
             'results_directory': str(self._results_directory),
+            'calculation_engine': 'rust' if rust_core.enabled() else 'python',
             'import_issues': [{'id': key, 'name': str(source or path), 'error': error}
                               for key, (path, source, error) in self._import_issues.items()],
             'modes': [{'id': key, 'label': label} for key, label in TEMPLATES.items()],

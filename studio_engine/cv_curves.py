@@ -5,6 +5,7 @@ import numpy as np
 
 from .data_importer import NeedsInput, grouping_values
 from .electrochem_analysis import turning_points
+from . import rust_core
 
 
 def _cycle_blocks(ds):
@@ -80,6 +81,12 @@ def _last_loop(v, low, high, anchor, tol):
 
 
 def select_cv(ds, voltage):
+    if rust_core.enabled():
+        try:
+            start, stop = rust_core.calculate('cv', voltage=voltage.tolist(), scan=rust_core.scan_parameters(ds))
+        except ValueError as exc:
+            raise NeedsInput(f'{ds.path.name} {exc}', ds) from exc
+        return slice(start, stop)
     low = ds.metadata.get('low_voltage_V', float(voltage.min()))
     high = ds.metadata.get('high_voltage_V', float(voltage.max()))
     span = high - low

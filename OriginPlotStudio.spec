@@ -1,4 +1,5 @@
 from pathlib import Path
+import os
 from PyInstaller.utils.hooks import collect_dynamic_libs, copy_metadata
 
 root = Path(SPECPATH)
@@ -17,6 +18,12 @@ datas += [(str(native / name), 'native/bin') for name in host_files]
 datas += [(str(root / 'packaging' / 'bin' / 'UpdateHandoff.exe'), 'packaging/bin')]
 datas += copy_metadata('NewareNDA') + copy_metadata('xmltodict')
 binaries = collect_dynamic_libs('OriginExt')
+rust_core = os.environ.get('ORIGIN_STUDIO_RUST_CORE')
+if rust_core:
+    rust_core_path = Path(rust_core).resolve(strict=True)
+    if rust_core_path.name.lower() != 'origin_studio_core.dll':
+        raise ValueError('ORIGIN_STUDIO_RUST_CORE must point to origin_studio_core.dll')
+    binaries.append((str(rust_core_path), 'studio_engine'))
 analysis = Analysis(
     [str(root / 'desktop.py')], pathex=[str(root)], datas=datas, binaries=binaries,
     hiddenimports=['pythoncom', 'pywintypes', 'win32com.client', 'win32timezone',
