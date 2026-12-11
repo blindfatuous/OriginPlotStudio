@@ -1,6 +1,8 @@
 //! Rust plotting calculations for Origin Plot Studio.
 pub mod cycles;
 #[cfg(windows)]
+mod folder;
+#[cfg(windows)]
 mod installation;
 pub mod measurement;
 pub mod nda;
@@ -88,6 +90,10 @@ enum Request {
     OriginExecutable {
         path: String,
     },
+    #[cfg(windows)]
+    OpenFolder {
+        path: String,
+    },
 }
 
 fn execute(input: &[u8]) -> Result<Value, String> {
@@ -165,6 +171,8 @@ fn execute(input: &[u8]) -> Result<Value, String> {
         Request::OriginInstallation { manual } => json!(installation::discover(&manual)),
         #[cfg(windows)]
         Request::OriginExecutable { path } => json!(installation::executable(&path)),
+        #[cfg(windows)]
+        Request::OpenFolder { path } => json!(folder::open(path)?),
     })
 }
 

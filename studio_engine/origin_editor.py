@@ -1,10 +1,12 @@
 """Open the editable result with the locally registered Origin executable."""
 from pathlib import Path
+import logging
 import os
 import subprocess
 import sys
 
 from .origin_installation import discover_origin
+from . import rust_core
 
 
 def origin_executable(manual=''):
@@ -41,16 +43,22 @@ def open_folder(path):
         raise NotADirectoryError(str(directory))
     pythoncom.CoInitialize()
     try:
-        try:
-            os.startfile(directory, 'open')
-            return
-        except OSError as association_error:
-            system_root = Path(os.environ['SystemRoot'])
-            explorer = system_root / 'explorer.exe'
-            if not explorer.is_file():
-                raise association_error
+        os.startfile(directory, 'open')
+        return
+    except OSError:
+        pass
     finally:
         pythoncom.CoUninitialize()
+    if rust_core.enabled():
+        try:
+            if rust_core.calculate('open_folder', path=str(directory)):
+                return
+        except ValueError:
+            logging.getLogger(__name__).debug('Windows Runtime could not open folder', exc_info=True)
+    system_root = Path(os.environ['SystemRoot'])
+    explorer = system_root / 'explorer.exe'
+    if not explorer.is_file():
+        raise OSError('找不到 Windows 资源管理器。')
     # The explicit system executable also works when the folder verb is broken.
     process = subprocess.Popen([str(explorer), str(directory)], cwd=system_root)
     try:

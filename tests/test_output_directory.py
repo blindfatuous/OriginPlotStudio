@@ -34,6 +34,7 @@ class OutputDirectoryTests(unittest.TestCase):
             failed = Mock()
             failed.wait.return_value = 0xC0000142
             with patch('studio_api.os.startfile', side_effect=PermissionError('拒绝访问')) as start, \
+                 patch('studio_engine.origin_editor.rust_core.enabled', return_value=False), \
                  patch('studio_engine.origin_editor.subprocess.Popen', return_value=failed):
                 reply = api.open_output()
             start.assert_called_once_with(directory.resolve(), 'open')
@@ -55,8 +56,21 @@ class OutputDirectoryTests(unittest.TestCase):
             opened = Mock()
             opened.wait.return_value = 0
             with patch('studio_api.os.startfile', side_effect=PermissionError), \
+                 patch('studio_engine.origin_editor.rust_core.enabled', return_value=False), \
                  patch('studio_engine.origin_editor.subprocess.Popen', return_value=opened) as launch:
                 self.assertIsNone(api.open_results_directory()['output_folder'])
             command, = launch.call_args.args
             self.assertEqual(Path(command[0]).name.casefold(), 'explorer.exe')
             self.assertEqual(Path(command[1]), directory)
+
+    def test_windows_runtime_opens_folder_when_shell_verb_fails(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder).resolve()
+            api = StudioAPI(directory)
+            with patch('studio_api.os.startfile', side_effect=PermissionError), \
+                 patch('studio_engine.origin_editor.rust_core.enabled', return_value=True), \
+                 patch('studio_engine.origin_editor.rust_core.calculate', return_value=True) as winrt, \
+                 patch('studio_engine.origin_editor.subprocess.Popen') as launch:
+                self.assertIsNone(api.open_results_directory()['output_folder'])
+            winrt.assert_called_once_with('open_folder', path=str(directory))
+            launch.assert_not_called()

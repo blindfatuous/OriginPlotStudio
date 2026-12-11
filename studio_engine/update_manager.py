@@ -49,6 +49,8 @@ def _open(url):
     headers = {'User-Agent': 'OriginPlotStudio-Updater'}
     if urlsplit(url).hostname == 'api.github.com':
         headers['Accept'] = 'application/vnd.github+json'
+    if url.endswith('/releases.atom'):
+        headers['Cache-Control'] = 'no-cache'
     return build_opener(_DownloadRedirects()).open(Request(url, headers=headers), timeout=12)
 
 
