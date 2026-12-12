@@ -29,6 +29,7 @@ export type SavedPlot = {
 export type PlotResult = SavedPlot & { preview: string }
 export type PlotTask = {
   id: string; stage: string; groups: number; group: number; published: number
+  remaining_ids?: string[]
   elapsed: number; stage_seconds: number; mode?: string; cancel_requested: boolean
   outcome: 'running' | 'success' | 'failed' | 'choose_graph' | 'cancelled'
 }
@@ -72,6 +73,7 @@ export type StudioState = {
   error: string | null
   result: PlotResult | null
 }
+export type GroupPreview = {ok:true; series: NonNullable<DataPreview['series']>; ranges: [number|null,number|null][]}
 export type DataPreview = {
   ok: true
   columns: string[]
@@ -150,6 +152,8 @@ type StudioApi = {
   preview_rows(id: string, offset: number, limit: number, viewport?: [number, number] | null): Reply<DataPreview>
   set_columns(id: string, x: string, y: string, xUnit: string, yUnit: string, sampleLabel: string, applyMatching: boolean): Reply<StudioState>
   undo_columns(): Reply<StudioState>
+  preview_group(ids: string[], revision: number, mode: string, viewport: [number,number] | null): Reply<GroupPreview>
+  export_group(ids: string[], revision: number, mode: string): Reply<{ok:true; csv:string}>
   plot_plan(ids: string[]): Reply<PlotPlan>
   start_plot(ids: string[], revision: number): Reply<StudioState>
   cancel_plot(taskId: string): Reply<StudioState>

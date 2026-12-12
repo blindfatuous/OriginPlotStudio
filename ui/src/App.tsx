@@ -351,6 +351,10 @@ export function App() {
   }, [filter, sort, state.rows])
   const datasetIds = new Set(state.rows.map(row => row.id))
   const validSelected = selected.filter(id => datasetIds.has(id))
+  const visibleIds = new Set(displayed.map(row=>row.id))
+  const hiddenCount = validSelected.filter(id=>!visibleIds.has(id)).length
+  const rowsById = new Map(state.rows.map(row=>[row.id,row]))
+  const unfinished = state.task?.remaining_ids?.flatMap(id=>rowsById.get(id) ?? []) ?? []
   const included = new Set(validSelected.length ? validSelected : displayed.map(row => row.id))
   // Table sort and pagination are views. Plot order starts with import order and is editable in the plan.
   const drawRows = state.rows.filter(row => included.has(row.id))
@@ -364,6 +368,7 @@ export function App() {
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey)) return
+      if (event.key.toLowerCase() !== 'k' && document.querySelector('[role="dialog"]')) return
       if (event.key.toLowerCase() === 'k') {
         event.preventDefault()
         setPalette(v => !v)
@@ -447,6 +452,10 @@ export function App() {
             <div><h1>{description[section][0]}</h1><p>{description[section][1]}</p></div>
             {(section==='work' || section==='data') && <Button onClick={() => void chooseFiles()} disabled={busy}><Upload size={16}/>导入数据<span className="button-shortcut">Ctrl O</span></Button>}
           </div>
+          {unfinished.length > 0 && !busy && <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-4 py-2 text-sm">
+            <span>上次任务已保存 {state.task?.published} 组，还有 {unfinished.length} 项数据未完成。</span>
+            <Button size="sm" variant="outline" onClick={()=>setPlotRows(unfinished)}>仅重试未完成项</Button>
+          </div>}
           {feedback && <div className="status-error" role="alert"><CircleAlert size={17}/><span>{feedback}</span><Button variant="ghost" size="icon-sm" aria-label="关闭提示" onClick={() => setFeedback('')}><X size={15}/></Button></div>}
           {section==='settings' && <div className="updates-page">
             <OriginSetup busy={busy}/>
@@ -525,6 +534,12 @@ export function App() {
                 <Button variant="outline" disabled={busy || !(state.rows.length || state.import_issues.length)} onClick={() => void clear()}><Trash2 size={15}/>清空</Button>
               </div>
             </div>
+            {!!state.rows.length && <div className="flex flex-wrap items-center gap-2 px-4 pb-2 text-xs">
+              <Button size="sm" variant="ghost" disabled={busy || !displayed.length}
+                onClick={()=>setSelected(displayed.map(row=>row.id))}>仅选当前范围（{displayed.length}）</Button>
+              {!!validSelected.length && <Button size="sm" variant="ghost" disabled={busy} onClick={()=>setSelected([])}>取消全部勾选</Button>}
+              {!!hiddenCount && <span role="status" className="text-amber-600">绘图及导出包含筛选外的 {hiddenCount} 项</span>}
+            </div>}
             <Table>
               <TableHeader><TableRow>
                 <TableHead className="selection"><input aria-label="选择本页全部数据" type="checkbox" checked={!!visible.length && visible.every(row=>validSelected.includes(row.id))} disabled={!visible.length}
@@ -600,7 +615,7 @@ export function App() {
       </footer>
     </div>
     <CommandDialog open={palette} onOpenChange={setPalette} title="全局搜索" description="搜索操作、绘图模式或已导入的数据。">
-      <CommandInput placeholder="搜索操作、模板或数据文件…"/>
+      <CommandInput placeholder="搜索操作、模板、数据或绘图结果…"/>
       <CommandList><CommandEmpty>没有匹配项</CommandEmpty>
         <CommandGroup heading="操作">
           <CommandItem onSelect={()=>{setPalette(false);void chooseFiles()}} disabled={busy}><Upload/>导入数据<kbd>Ctrl O</kbd></CommandItem>
@@ -609,10 +624,15 @@ export function App() {
           <CommandItem disabled={savingTheme} onSelect={()=>{void toggleTheme();setPalette(false)}}>{dark?<Sun/>:<Moon/>}切换主题</CommandItem>
         </CommandGroup>
         <CommandGroup heading="绘图模板">{state.modes.filter(mode=>mode.id!=='custom').map(mode=><CommandItem disabled={busy} key={mode.id} onSelect={()=>{changeSection('work');void setMode(mode.id)}}>{mode.label}</CommandItem>)}</CommandGroup>
+        {!!state.recent.length && <CommandGroup heading="最近绘图结果">{state.recent.map(result=>
+          <CommandItem key={result.id} disabled={busy} value={[result.mode,result.template,result.project,localTime(result.time),...result.inputs,result.id].join(' ')}
+            onSelect={()=>{changeSection('result');void run(()=>api()?.select_result(result.id))}}>
+            <Image/>{localTime(result.time)} · {result.mode} · {basename(result.project)}
+          </CommandItem>)}</CommandGroup>}
         {!!state.rows.length && <CommandGroup heading="数据文件">{state.rows.map(row=><CommandItem key={row.id} value={row.name+' '+row.sheet+' '+row.path+' '+row.id} onSelect={()=>showDetails(row.id)}><FileSpreadsheet/>{row.name} {row.sheet}</CommandItem>)}</CommandGroup>}
       </CommandList>
     </CommandDialog>
-    {plotRows && <PlotPlanDialog rows={plotRows} modeNames={modeNames} graph={state.custom_graph} busy={busy}
+    {plotRows && <PlotPlanDialog dark={dark} rows={plotRows} modeNames={modeNames} graph={state.custom_graph} busy={busy}
       chooseGraph={graph=>run(()=>api()?.choose_graph(graph))} close={()=>setPlotRows(null)}
       start={async (ids, revision)=>!!(await run(()=>api()?.start_plot(ids,revision)))}/>}
     {activeDetail && <DataDialog key={activeDetail.id} dataset={activeDetail} dark={dark} mode={activeDetail.mode}

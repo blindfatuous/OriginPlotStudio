@@ -8,6 +8,8 @@ from datetime import datetime
 from pathlib import Path
 from threading import Event, RLock, Thread
 from uuid import uuid4
+import csv
+import io
 import json
 import logging
 import os
@@ -64,6 +66,7 @@ class StudioAPI:
         self._undo_mapping = None
         self._undo_removal = None
         self._previews = {}
+        self._plan_request = 0
         self._planned = None
         self._mode = ''
         self._explicit_mode = False
@@ -324,6 +327,8 @@ class StudioAPI:
             })
         roles = ROLES.get(self._mode)
         task = dict(self._task) if self._task else None
+        if task and (task['revision'] != self._revision or task['outcome'] not in ('failed', 'cancelled')):
+            task.pop('remaining_ids', None)
         if task and self._busy:
             task.update(elapsed=round(time.monotonic() - task['started']),
                         stage_seconds=round(time.monotonic() - task['stage_started']))
@@ -799,6 +804,8 @@ class StudioAPI:
         with self._lock:
             self._ensure_idle()
             revision = self._revision
+            self._plan_request += 1
+            request = self._plan_request
             selected = self._ids(ids)
             groups, unresolved = self._groups(selected)
             if self._import_issues and ids is None:
@@ -832,11 +839,43 @@ class StudioAPI:
         with self._lock:
             if revision != self._revision or self._busy:
                 raise ValueError('数据或模板已更改，请重新查看绘图范围。')
-            if not unresolved:
+            if not unresolved and request == self._plan_request:
                 self._planned = (revision, selected, prepared)
         return {'ok': True, 'revision': revision, 'groups': plans, 'unresolved': unresolved,
                 'template': template.name if template else '', 'graph': graph or '',
                 'graphs': list(candidates or ())}
+
+    def _planned_curves(self, ids, revision, mode):
+        with self._lock:
+            if not self._planned or self._planned[:2] != (revision, ids) or self._revision != revision:
+                raise ValueError('方案已变化，请返回后重新确认绘图顺序。')
+            for kind, _, curves in self._planned[2]:
+                if mode == kind:
+                    return curves
+        raise ValueError('当前方案中没有该组曲线。')
+
+    @bridge_action
+    def preview_group(self, ids, revision, mode, viewport=None):
+        curves = self._planned_curves(ids, revision, mode)
+        return {'ok': True, 'series': preview_series(curves, viewport),
+                'ranges': [[c['analysis'].get('start_source_row'), c['analysis'].get('end_source_row')]
+                           for c in curves]}
+
+    @bridge_action
+    def export_group(self, ids, revision, mode):
+        curves = self._planned_curves(ids, revision, mode)
+        def text(value):
+            return "'" + value if value.lstrip().startswith(('=', '+', '-', '@')) else value
+        output = io.StringIO(newline='')
+        output.write('\ufeff')
+        writer = csv.writer(output)
+        writer.writerow(['曲线序号', '图例', '点序号', 'X 轴', 'Y 轴', 'X', 'Y', 'Y 显示偏移'])
+        for index, curve in enumerate(curves, 1):
+            label, xt, yt = map(text, (curve['label'], curve['x_title'], curve['y_title']))
+            offset = curve['analysis'].get('display_offset', 0)
+            writer.writerows((index, label, i, xt, yt, x, y, offset)
+                             for i, (x, y) in enumerate(zip(curve['x'], curve['y'], strict=True), 1))
+        return {'ok': True, 'csv': output.getvalue()}
 
     @bridge_action
     def start_plot(self, ids=None, revision=None):
@@ -857,7 +896,7 @@ class StudioAPI:
             self._busy = True
             now = time.monotonic()
             self._task = {'id': uuid4().hex, 'stage': '准备绘图', 'started': now, 'stage_started': now,
-                          'group': 0, 'groups': len(groups), 'cancel_requested': False,
+                          'remaining_ids': selected, 'group': 0, 'groups': len(groups), 'cancel_requested': False,
                           'outcome': 'running', 'published': 0, 'revision': self._revision, 'result_ids': []}
             self._status = '正在准备绘图。'
             template = self._custom_template if self._use_custom_template else None
@@ -905,6 +944,8 @@ class StudioAPI:
             self._result = preview
             self._result_revision = self._revision
             self._task['published'] += 1
+            self._task['remaining_ids'] = [key for key in self._task['remaining_ids']
+                                           if self._row_mode(key) != mode]
             self._task['result_ids'].append(item['id'])
             try:
                 write_json(self._history_path, self._recent)

@@ -1,4 +1,6 @@
 import base64
+import csv
+import io
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -34,6 +36,54 @@ class StudioWorkflowTest(unittest.TestCase):
         origin = patch('studio_api.OriginController')
         self.origin = origin.start()
         self.addCleanup(origin.stop)
+
+    def test_review_matches_cv_and_invalidates_on_change(self):
+        row, = self.api.import_uploads([file('cv.csv', CV)])['rows']
+        ids = [row['id']]
+        rev = self.api.plot_plan(ids)['revision']
+        review = self.api.preview_group(ids, rev, 'cv')
+        self.assertEqual(review['series']['x'], [0, .5, 1, .5, 0])
+        self.assertEqual(review['ranges'][0][1] - review['ranges'][0][0], 4)
+        rows = list(csv.reader(io.StringIO(self.api.export_group(ids, rev, 'cv')['csv'])))
+        self.assertEqual([float(row[6]) for row in rows[1:]], review['series']['y'])
+        self.assertFalse(self.api.preview_group(ids, rev, 'xrd')['ok'])
+        self.api.clear_data()
+        self.assertFalse(self.api.export_group(ids, rev, 'cv')['ok'])
+        self.origin.assert_not_called()
+
+    def test_review_uses_full_stacked_values_and_checks_order(self):
+        scan = '2θ (deg),Intensity\n' + ''.join(f'{10+i*.001},{int(i==2033)}\n' for i in range(4000))
+        items = self.api.import_uploads([file(name, scan) for name in ('wp25.csv', 'wp0.csv')])['rows']
+        ids = [item['id'] for item in items]
+        rev = self.api.plot_plan(ids)['revision']
+        series = self.api.preview_group(ids, rev, 'xrd')['series']
+        self.assertLess(len(series['x']), 4000)
+        rows = list(csv.reader(io.StringIO(self.api.export_group(ids, rev, 'xrd')['csv'])))
+        self.assertEqual(len(rows), 8001)
+        self.assertGreater(float(rows[-1][-1]), 0)
+        self.assertEqual(float(rows[-1][6]), series['traces'][0]['y'][-1])
+        self.api.plot_plan(ids[::-1])
+        self.assertFalse(self.api.preview_group(ids, rev, 'xrd')['ok'])
+        self.assertEqual(self.api.preview_group(ids[::-1], rev, 'xrd')['series']['name'], 'wp0')
+
+    def test_retry_only_unpublished_groups_in_original_order(self):
+        items = self.api.import_uploads([file('c.csv', CAP), file('a.csv', RATE), file('b.csv', RATE)])['rows']
+        ids = [item['id'] for item in items]
+        order = [ids[0], ids[2], ids[1]]
+        rev = self.api.plot_plan(order)['revision']
+        project, image = self.root / 'test.opj', self.root / 'test.png'
+        project.write_bytes(b'editable')
+        Image.new('RGB', (10, 10)).save(image)
+        with self.assertLogs('studio_api', level='ERROR'), patch('studio_api.render_plot', side_effect=[
+                PlotResult(project, image, 'Graph1'), RuntimeError('interrupted')]):
+            self.api.start_plot(order, rev)
+            self.assertTrue(self.api.wait_until_idle(5))
+        task = self.api.get_state()['task']
+        self.assertEqual(task['remaining_ids'], order[1:])
+        self.assertEqual(task['published'], 1)
+        self.assertEqual(self.api.plot_plan(task['remaining_ids'])['groups'][0]['labels'], ['b', 'a'])
+        self.api.remove_items([ids[1]])
+        self.assertNotIn('remaining_ids', self.api.get_state()['task'])
 
     def test_elapsed_time_and_multiple_current_columns_stay_ambiguous(self):
         cv_headers = ['Elapsed Time (s),Potential (V),Current (mA)',
@@ -191,3 +241,4 @@ class StudioWorkflowTest(unittest.TestCase):
                 resume.set()
                 self.assertTrue(self.api.wait_until_idle(5))
         self.assertEqual(self.api.get_state()['task']['outcome'], 'cancelled')
+        self.assertEqual(self.api.get_state()['task']['remaining_ids'], [row['id']])

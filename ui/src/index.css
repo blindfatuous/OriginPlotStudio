@@ -184,6 +184,7 @@ select { width: 100%; min-width: 0; font-size: 13px; min-height: 37px; border-ra
 .plot-order li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .plot-order small { display: block; color: var(--muted); }
 .plan-progress { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.group-review-chart > div.h-64 { height: clamp(150px, 35vh, 256px); }
 .plan-review { display: grid; gap: 7px; font-size: 12px; }
 .plan-group { display: grid; padding: 7px 9px; gap: 3px; border: 1px solid var(--border); border-radius: 7px; }
 .plan-group small,.plan-group p { color: var(--muted); overflow-wrap: anywhere; }

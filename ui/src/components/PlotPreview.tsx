@@ -31,6 +31,7 @@ type PlotPreviewProps = {
   xLabel?: string;
   yLabel?: string;
   dark?: boolean;
+  revealOnMount?: boolean;
   state?: "idle" | "loading" | "error";
   error?: string;
   className?: string;
@@ -70,6 +71,7 @@ export function PlotPreview({
   xLabel = "X",
   yLabel = "Y",
   dark = false,
+  revealOnMount = false,
   state = "idle",
   error,
   className,
@@ -99,6 +101,10 @@ export function PlotPreview({
   const displayedCount = series.reduce((count, trace) => count + trace.points.length, 0);
   const totalCount = series.reduce((count, trace) => count + trace.total, 0);
   const palette = dark ? darkColors : colors;
+  // Lift the reference inks against dark panels. Origin output retains its original RGB values.
+  const displayColor = (color: string) => dark && /^#[0-9a-f]{6}$/i.test(color)
+    ? '#' + color.slice(1).replace(/../g, pair => Math.round(89 + parseInt(pair, 16) * 0.65).toString(16))
+    : color;
 
   useEffect(() => {
     const element = container.current;
@@ -109,12 +115,13 @@ export function PlotPreview({
       if (element.clientWidth && element.clientHeight) instance.resize();
     });
     observer.observe(element);
+    if (revealOnMount) element.scrollIntoView({ block: "center" });
     return () => {
       observer.disconnect();
       instance.dispose();
       chart.current = null;
     };
-  }, [showChart]);
+  }, [showChart, revealOnMount]);
 
   useEffect(() => {
     if (!showChart || !chart.current) return;
@@ -163,7 +170,7 @@ export function PlotPreview({
         { id: zoomIds[1], ...previousZoom(zoomIds[1]), type: "inside", yAxisIndex: 0, filterMode: "none", zoomOnMouseWheel: "ctrl", moveOnMouseMove: "shift", moveOnMouseWheel: false },
       ],
       series: series.map((trace, index): LineSeriesOption | ScatterSeriesOption => {
-        const color = trace.color ?? palette[index % palette.length];
+        const color = displayColor(trace.color ?? palette[index % palette.length]);
         const data = trace.points.map(([x, y]) => [x, y]);
         if (trace.kind === "scatter" || data.length === 1) {
           return { name: trace.name, data, type: "scatter", symbolSize: 5, itemStyle: { color } };
@@ -249,7 +256,7 @@ export function PlotPreview({
       <div className="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1 px-3">
         {series.map((trace, index) => (
           <span className="inline-flex max-w-44 items-center gap-1.5 text-xs text-muted-foreground" key={`${trace.name}-${index}`} title={trace.name}>
-            <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: trace.color ?? palette[index % palette.length] }} />
+            <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: displayColor(trace.color ?? palette[index % palette.length]) }} />
             <span className="truncate">{trace.name}</span>
           </span>
         ))}

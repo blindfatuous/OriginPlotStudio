@@ -23,7 +23,7 @@ WINDOW_HOST = Path(__file__).resolve().parent / 'native' / 'bin' / 'WindowHost.e
 API_METHODS = frozenset({
     'get_state', 'import_uploads', 'retry_import', 'dismiss_import', 'remove_items', 'clear_data',
     'import_template', 'choose_graph', 'set_mode', 'preview_rows', 'set_columns',
-    'start_plot', 'plot_plan', 'poll', 'cancel_plot', 'export_rows', 'open_origin', 'open_output',
+    'start_plot', 'plot_plan', 'preview_group', 'export_group', 'poll', 'cancel_plot', 'export_rows', 'open_origin', 'open_output',
     'set_row_mode', 'set_template_source', 'undo_columns', 'select_result', 'set_theme',
     'open_results_directory', 'origin_status', 'set_origin_path', 'launch_origin',
     'import_native_files', 'resolve_import_revision', 'restore_draft', 'discard_draft', 'undo_removal',
